@@ -94,14 +94,15 @@ enum IconRenderer {
         let image = NSImage(size: NSSize(width: width, height: Self.iconHeight), flipped: true) { _ in
             let numberSize = number.size()
             let labelSize = label.size()
-            let numberY = countdown == nil ? (Self.iconHeight - numberSize.height) / 2 : 0.8
+            let numberY = countdown == nil ? (Self.iconHeight - numberSize.height) / 2 : 0.4
             let numberX = 2 + (contentWidth - topWidth) / 2
             number.draw(at: NSPoint(x: numberX, y: numberY))
             label.draw(at: NSPoint(x: numberX + numberSize.width + labelGap,
                 y: numberY + numberSize.height - labelSize.height - 1.2))
             if let countdown {
                 let countdownSize = countdown.size()
-                countdown.draw(at: NSPoint(x: 2 + (contentWidth - countdownSize.width) / 2, y: 14.2))
+                countdown.draw(at: NSPoint(x: 2 + (contentWidth - countdownSize.width) / 2,
+                    y: Self.iconHeight - countdownSize.height))
             }
             return true
         }
@@ -174,7 +175,7 @@ enum IconRenderer {
             ?? Self.renderFallbackEmpty()
     }
 
-    static let resetCountdownFontSize: CGFloat = 7
+    static let resetCountdownFontSize: CGFloat = 8.5
 
     static func menuBarResetCountdown(resetAt: Date?, now: Date = Date(), cached: Bool = false,
                                       show: Bool = true) -> NSAttributedString? {
@@ -183,7 +184,7 @@ enum IconRenderer {
         guard !text.isEmpty else { return nil }
         let baseColor = NSColor(Color.secondary)
         return NSAttributedString(string: text, attributes: Self.quotaTextAttributes(
-            font: .monospacedDigitSystemFont(ofSize: Self.resetCountdownFontSize, weight: .regular),
+            font: .monospacedDigitSystemFont(ofSize: Self.resetCountdownFontSize, weight: .medium),
             color: baseColor.withAlphaComponent(0.88)))
     }
 
