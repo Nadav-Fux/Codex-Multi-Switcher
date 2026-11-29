@@ -30,11 +30,10 @@ enum ClaudeIconRenderer {
         }
         let labels = ["5h", "w"].map { NSAttributedString(string: $0, attributes: IconRenderer.quotaTextAttributes(
             font: labelFont, color: Self.providerColor)) }
-        let countdowns: [NSAttributedString?] = [
-            nil,
-            IconRenderer.menuBarResetCountdown(resetAt: windows[1]?.resetsAt, now: now,
-                cached: cached, show: showResetCountdown),
-        ]
+        let countdowns: [NSAttributedString?] = windows.map { window in
+            IconRenderer.menuBarResetCountdown(resetAt: window?.resetsAt, now: now,
+                cached: cached, show: showResetCountdown)
+        }
         let labelNumberGap: CGFloat = 2
         let countdownGap: CGFloat = 2
         let baseLabelWidth = max(labels[0].size().width, labels[1].size().width)
@@ -45,7 +44,6 @@ enum ClaudeIconRenderer {
 
         var fableLabel: NSAttributedString?
         var fableNumber: NSAttributedString?
-        var fableCountdown: NSAttributedString?
         var fableColumnWidth: CGFloat = 0
         if let fableWindow {
             let value = fableShowsUsed ? fableWindow.usedPercentage : fableWindow.remainingPercentage
@@ -56,13 +54,9 @@ enum ClaudeIconRenderer {
                 font: labelFont, color: Self.providerColor))
             let number = NSAttributedString(string: display, attributes: IconRenderer.quotaTextAttributes(
                 font: numberFont, color: color))
-            let countdown = IconRenderer.menuBarResetCountdown(resetAt: fableWindow.resetsAt, now: now,
-                cached: cached, show: showResetCountdown)
             fableLabel = label
             fableNumber = number
-            fableCountdown = countdown
-            fableColumnWidth = label.size().width + labelNumberGap
-                + max(number.size().width, countdown?.size().width ?? 0)
+            fableColumnWidth = label.size().width + labelNumberGap + number.size().width
         }
 
         let columnGap: CGFloat = 5
@@ -94,10 +88,6 @@ enum ClaudeIconRenderer {
                     y: (rowHeight - fableLabel.size().height) / 2))
                 fableNumber.draw(at: NSPoint(x: fableNumberX,
                     y: (rowHeight - fableNumber.size().height) / 2))
-                if let fableCountdown {
-                    fableCountdown.draw(at: NSPoint(x: fableNumberX,
-                        y: rowHeight + (rowHeight - fableCountdown.size().height) / 2))
-                }
             }
             return true
         }

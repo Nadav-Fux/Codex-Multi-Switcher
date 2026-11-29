@@ -737,9 +737,9 @@ struct GeneralTab: View {
                     .onChange(of: self.refreshPreferences.refreshWhenMenuOpens) { _, _ in
                         self.actions.refreshScheduleChanged()
                     }
-                Toggle("Show time until weekly reset in the menu bar", isOn: self.$showWeeklyResetCountdown)
+                Toggle("Show reset countdowns in the menu bar", isOn: self.$showWeeklyResetCountdown)
                     .font(.system(size: 12))
-                    .help("Show a small countdown with each weekly quota in the menu bar. Exact reset times remain in tooltips and accessibility descriptions.")
+                    .help("Show a small countdown with each quota window in the menu bar. Exact reset times remain in tooltips and accessibility descriptions.")
 
                 if self.refreshPreferences.interval == .manual {
                     Text("Automatic refresh for other accounts is off. Refresh them from the menu or press Command-R.")

@@ -31,7 +31,7 @@ enum ExternalProviderIconRenderer {
                 font: .monospacedDigitSystemFont(ofSize: 10, weight: .bold), color: color))
             let label = NSAttributedString(string: labelFor(bucket, provider: provider), attributes: IconRenderer.quotaTextAttributes(
                 font: .systemFont(ofSize: 7.5, weight: .medium), color: .white))
-            let countdown = Self.countdown(for: bucket, provider: provider, snapshot: snapshot,
+            let countdown = Self.countdown(for: bucket, snapshot: snapshot,
                 showResetCountdown: showResetCountdown, now: now)
             return Row(number: text, label: label, countdown: countdown)
         }
@@ -104,12 +104,10 @@ enum ExternalProviderIconRenderer {
         return image
     }
 
-    private static func countdown(for bucket: ProviderUsageBucket, provider: ProviderID,
+    private static func countdown(for bucket: ProviderUsageBucket,
                                   snapshot: ProviderUsageSnapshot?, showResetCountdown: Bool,
                                   now: Date) -> NSAttributedString? {
-        let title = bucket.title.lowercased()
-        guard title.contains("week") || (provider == .glm && bucket.id == "monthly-tools") else { return nil }
-        return IconRenderer.menuBarResetCountdown(resetAt: bucket.resetAt, now: now,
+        IconRenderer.menuBarResetCountdown(resetAt: bucket.resetAt, now: now,
             cached: snapshot?.isCurrent(at: now) != true, show: showResetCountdown)
     }
 

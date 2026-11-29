@@ -82,6 +82,15 @@ struct AppFeatureSmoke {
         try Self.require(IconRenderer.render(primaryRemainingPercent: nil, secondaryRemainingPercent: 95,
             secondaryShowsUsed: true, weeklyOnly: true).accessibilityDescription?.contains("week 5 percent used") == true,
             "Weekly-only badge respects its independent used preference")
+        let countdownNow = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        try Self.require(IconRenderer.menuBarResetCountdown(resetAt: countdownNow.addingTimeInterval(2 * 3600 + 10 * 60),
+            now: countdownNow)?.string == "2h10m", "Compact countdown uses hours and minutes")
+        try Self.require(IconRenderer.menuBarResetCountdown(resetAt: countdownNow.addingTimeInterval(-1),
+            now: countdownNow) == nil, "Past resets omit their menu-bar countdown")
+        try Self.require(IconRenderer.menuBarResetCountdown(resetAt: nil, now: countdownNow) == nil,
+            "Missing resets omit their menu-bar countdown")
+        try Self.require(IconRenderer.menuBarResetCountdown(resetAt: countdownNow.addingTimeInterval(3600),
+            now: countdownNow, show: false) == nil, "The menu-bar countdown preference hides every window")
         let claudeUsage = ClaudeUsageSnapshot(fiveHour: ClaudeUsageWindow(usedPercentage: 25),
             sevenDay: nil, observedAt: Date(), source: .nativeBridge, isStale: false, accountVerified: true)
         let claudeBadge = ClaudeIconRenderer.render(snapshot: claudeUsage, primaryShowsUsed: false, secondaryShowsUsed: true)
@@ -105,7 +114,7 @@ struct AppFeatureSmoke {
         let fableClaude = ClaudeUsageSnapshot(
             fiveHour: ClaudeUsageWindow(usedPercentage: 25, resetsAt: Date().addingTimeInterval(2 * 3600)),
             sevenDay: ClaudeUsageWindow(usedPercentage: 57, resetsAt: weeklyClaudeReset),
-            fable: ClaudeUsageWindow(usedPercentage: 40, resetsAt: weeklyClaudeReset.addingTimeInterval(3600)),
+            fable: ClaudeUsageWindow(usedPercentage: 40, resetsAt: weeklyClaudeReset),
             observedAt: Date(), source: .nativeBridge, isStale: false, accountVerified: true)
         let fableBadge = ClaudeIconRenderer.render(snapshot: fableClaude,
             primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
@@ -124,6 +133,63 @@ struct AppFeatureSmoke {
             showFable: true)
         try Self.require(usedFableBadge.accessibilityDescription?.contains("Fable week 40 percent used") == true,
             "Fable respects its independent Used/Left preference")
+        try Self.require((fableBadge.accessibilityDescription?.components(separatedBy: "resets").count) == 4,
+            "Claude accessibility keeps exact resets for the 5-hour, weekly, and Fable windows")
+        let claudeCountdownNow = Date()
+        let fiveHourResetOnly = ClaudeUsageSnapshot(
+            fiveHour: ClaudeUsageWindow(usedPercentage: 24,
+                resetsAt: claudeCountdownNow.addingTimeInterval(2 * 3600 + 10 * 60)),
+            sevenDay: ClaudeUsageWindow(usedPercentage: 57),
+            observedAt: claudeCountdownNow, source: .nativeBridge, isStale: false, accountVerified: true)
+        let fiveHourCountdownBadge = ClaudeIconRenderer.render(snapshot: fiveHourResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,
+            showResetCountdown: true, now: claudeCountdownNow)
+        let fiveHourCompactBadge = ClaudeIconRenderer.render(snapshot: fiveHourResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,
+            showResetCountdown: false, now: claudeCountdownNow)
+        try Self.require(fiveHourCountdownBadge.size.width > fiveHourCompactBadge.size.width,
+            "The Claude 5-hour row carries its own visual reset countdown")
+        let fiveHourSignature = AppDelegate.claudeRenderedResetCountdowns(snapshot: fiveHourResetOnly,
+            showResetCountdown: true, now: claudeCountdownNow)
+        try Self.require(fiveHourSignature == [
+            resetCountdown(from: fiveHourResetOnly.fiveHour?.resetsAt, now: claudeCountdownNow), "",
+        ], "The no-change signature includes the Claude 5-hour countdown in the top-row position")
+        let weeklyResetOnly = ClaudeUsageSnapshot(
+            fiveHour: ClaudeUsageWindow(usedPercentage: 24),
+            sevenDay: ClaudeUsageWindow(usedPercentage: 57,
+                resetsAt: claudeCountdownNow.addingTimeInterval(2 * 86400 + 3 * 3600)),
+            observedAt: claudeCountdownNow, source: .nativeBridge, isStale: false, accountVerified: true)
+        let weeklyCountdownBadge = ClaudeIconRenderer.render(snapshot: weeklyResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,
+            showResetCountdown: true, now: claudeCountdownNow)
+        let weeklyCompactClaudeBadge = ClaudeIconRenderer.render(snapshot: weeklyResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,
+            showResetCountdown: false, now: claudeCountdownNow)
+        try Self.require(weeklyCountdownBadge.size.width > weeklyCompactClaudeBadge.size.width,
+            "The Claude weekly row keeps its visual reset countdown")
+        let weeklySignature = AppDelegate.claudeRenderedResetCountdowns(snapshot: weeklyResetOnly,
+            showResetCountdown: true, now: claudeCountdownNow)
+        try Self.require(weeklySignature == [
+            "", resetCountdown(from: weeklyResetOnly.sevenDay?.resetsAt, now: claudeCountdownNow),
+        ], "The no-change signature keeps the Claude weekly countdown in the bottom-row position")
+        let fableResetOnly = ClaudeUsageSnapshot(
+            fiveHour: ClaudeUsageWindow(usedPercentage: 24),
+            sevenDay: ClaudeUsageWindow(usedPercentage: 57),
+            fable: ClaudeUsageWindow(usedPercentage: 38,
+                resetsAt: claudeCountdownNow.addingTimeInterval(6 * 86400 + 23 * 3600)),
+            observedAt: claudeCountdownNow, source: .nativeBridge, isStale: false, accountVerified: true)
+        let fableResetBadge = ClaudeIconRenderer.render(snapshot: fableResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
+            showFable: true, showResetCountdown: true, now: claudeCountdownNow)
+        let fableResetCompactBadge = ClaudeIconRenderer.render(snapshot: fableResetOnly,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
+            showFable: true, showResetCountdown: false, now: claudeCountdownNow)
+        try Self.require(fableResetBadge.size == fableResetCompactBadge.size,
+            "The Fable column is percentage-only and never reserves a separate countdown")
+        let fableSignature = AppDelegate.claudeRenderedResetCountdowns(snapshot: fableResetOnly,
+            showResetCountdown: true, now: claudeCountdownNow)
+        try Self.require(fableSignature == ["", ""],
+            "The no-change signature excludes the Fable reset countdown")
         let preferenceSuite = "fixture-menu-providers-\(UUID().uuidString)"
         let providerDefaults = UserDefaults(suiteName: preferenceSuite)!
         defer { providerDefaults.removePersistentDomain(forName: preferenceSuite) }
@@ -147,18 +213,96 @@ struct AppFeatureSmoke {
         providerDefaults.set("invalid", forKey: MenuBarProviders.key)
         try Self.require(MenuBarProviders.selection(in: providerDefaults) == .both,
             "Invalid selection falls back to visible providers")
+        let externalCountdownNow = Date()
         let glmSnapshot = ProviderUsageSnapshot(provider: .glm,
             buckets: [
                 ProviderUsageBucket(id: "five-hour", title: "5 hour", remainingFraction: 0.8,
-                    resetAt: Date().addingTimeInterval(3 * 3600)),
+                    resetAt: externalCountdownNow.addingTimeInterval(3 * 3600)),
                 ProviderUsageBucket(id: "weekly", title: "Weekly", remainingFraction: 0.6,
-                    resetAt: Date().addingTimeInterval(2 * 86400 + 4 * 3600)),
-            ], observedAt: Date(), source: "fixture", accountVerified: true)
-        let glmBadge = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmSnapshot)
+                    resetAt: externalCountdownNow.addingTimeInterval(2 * 86400 + 4 * 3600)),
+            ], observedAt: externalCountdownNow, source: "fixture", accountVerified: true)
+        let glmBadge = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmSnapshot,
+            showResetCountdown: true, now: externalCountdownNow)
         try Self.require(glmBadge.size.height == 23 &&
             glmBadge.accessibilityDescription?.contains("Weekly 60 percent remaining") == true &&
-            glmBadge.accessibilityDescription?.contains("resets") == true,
-            "GLM weekly rows carry reset countdown accessibility")
+            (glmBadge.accessibilityDescription?.components(separatedBy: "resets").count) == 3,
+            "GLM rows keep exact reset accessibility for the 5-hour and weekly windows")
+        let glmFiveHourOnly = ProviderUsageSnapshot(provider: .glm,
+            buckets: [
+                ProviderUsageBucket(id: "five-hour", title: "5 hour", remainingFraction: 0.8,
+                    resetAt: externalCountdownNow.addingTimeInterval(3 * 3600)),
+                ProviderUsageBucket(id: "weekly", title: "Weekly", remainingFraction: 0.6),
+            ], observedAt: externalCountdownNow, source: "fixture", accountVerified: true)
+        let glmFiveHourCountdown = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmFiveHourOnly,
+            showResetCountdown: true, now: externalCountdownNow)
+        let glmFiveHourCompact = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmFiveHourOnly,
+            showResetCountdown: false, now: externalCountdownNow)
+        try Self.require(glmFiveHourCountdown.size.width > glmFiveHourCompact.size.width,
+            "The GLM 5-hour row carries its own visual reset countdown")
+        let glmSignature = AppDelegate.externalRenderedResetCountdowns(snapshot: glmFiveHourOnly,
+            showResetCountdown: true, now: externalCountdownNow)
+        try Self.require(glmSignature == [
+            resetCountdown(from: glmFiveHourOnly.buckets[0].resetAt, now: externalCountdownNow), "",
+        ], "The no-change signature includes the GLM 5-hour countdown in its row position")
+        let glmMonthlyTools = ProviderUsageSnapshot(provider: .glm,
+            buckets: [
+                ProviderUsageBucket(id: "five-hour", title: "5 hour", remainingFraction: 0.8),
+                ProviderUsageBucket(id: "monthly-tools", title: "Monthly tools / MCP", remainingFraction: 0.6,
+                    resetAt: externalCountdownNow.addingTimeInterval(9 * 86400 + 4 * 3600)),
+            ], observedAt: externalCountdownNow, source: "fixture", accountVerified: true)
+        let glmMonthlyCountdown = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmMonthlyTools,
+            showResetCountdown: true, now: externalCountdownNow)
+        let glmMonthlyCompact = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmMonthlyTools,
+            showResetCountdown: false, now: externalCountdownNow)
+        try Self.require(glmMonthlyCountdown.size.width > glmMonthlyCompact.size.width,
+            "The GLM monthly-tools row keeps its existing reset countdown")
+        let glmMonthlySignature = AppDelegate.externalRenderedResetCountdowns(snapshot: glmMonthlyTools,
+            showResetCountdown: true, now: externalCountdownNow)
+        try Self.require(glmMonthlySignature == [
+            "", resetCountdown(from: glmMonthlyTools.buckets[1].resetAt, now: externalCountdownNow),
+        ], "The no-change signature keeps the GLM monthly-tools countdown")
+        let antigravityRows = [
+            ProviderUsageBucket(id: "gemini-weekly", title: "Weekly", remainingFraction: 0.72, group: .gemini),
+            ProviderUsageBucket(id: "gemini-5h", title: "5 hour", remainingFraction: 0.91, group: .gemini),
+            ProviderUsageBucket(id: "other-weekly", title: "Weekly", remainingFraction: 0.43, group: .other),
+            ProviderUsageBucket(id: "other-5h", title: "5 hour", remainingFraction: 0.68, group: .other),
+        ]
+        for resetIndex in antigravityRows.indices {
+            let buckets = antigravityRows.enumerated().map { index, bucket in
+                ProviderUsageBucket(id: bucket.id, title: bucket.title, detail: bucket.detail,
+                    remainingFraction: bucket.remainingFraction,
+                    resetAt: index == resetIndex ? externalCountdownNow.addingTimeInterval(2 * 3600 + 30 * 60) : nil,
+                    group: bucket.group)
+            }
+            let snapshot = ProviderUsageSnapshot(provider: .antigravity, buckets: buckets,
+                observedAt: externalCountdownNow, source: "fixture", accountVerified: true)
+            let withCountdown = ExternalProviderIconRenderer.render(provider: .antigravity, snapshot: snapshot,
+                showResetCountdown: true, now: externalCountdownNow)
+            let compact = ExternalProviderIconRenderer.render(provider: .antigravity, snapshot: snapshot,
+                showResetCountdown: false, now: externalCountdownNow)
+            try Self.require(withCountdown.size.width > compact.size.width,
+                "Every Antigravity row carries its own visual reset countdown")
+            let signature = AppDelegate.externalRenderedResetCountdowns(snapshot: snapshot,
+                showResetCountdown: true, now: externalCountdownNow)
+            let expected = antigravityRows.indices.map { index in
+                index == resetIndex
+                    ? resetCountdown(from: buckets[resetIndex].resetAt, now: externalCountdownNow)
+                    : ""
+            }
+            try Self.require(signature == expected,
+                "The no-change signature includes every Antigravity countdown in its own row position")
+        }
+        let antigravityAllResets = ProviderUsageSnapshot(provider: .antigravity,
+            buckets: antigravityRows.enumerated().map { index, bucket in
+                ProviderUsageBucket(id: bucket.id, title: bucket.title, detail: bucket.detail,
+                    remainingFraction: bucket.remainingFraction,
+                    resetAt: externalCountdownNow.addingTimeInterval(TimeInterval(index + 2) * 3600),
+                    group: bucket.group)
+            }, observedAt: externalCountdownNow, source: "fixture", accountVerified: true)
+        let antigravityAccessibility = ExternalProviderIconRenderer.render(provider: .antigravity,
+            snapshot: antigravityAllResets, showResetCountdown: true, now: externalCountdownNow).accessibilityDescription
+        try Self.require((antigravityAccessibility?.components(separatedBy: "resets").count) == 5,
+            "Antigravity accessibility keeps exact resets for all four windows")
         let combined = MenuBarCompositeRenderer.render(selected: [(weeklyBadge, "Codex"), (claudeBadge, "Claude Code")])
         try Self.require(combined.size.height == 23 && !combined.isTemplate &&
             combined.size.width == ceil(weeklyBadge.size.width) + ceil(claudeBadge.size.width) + 8 &&
@@ -318,12 +462,12 @@ struct AppFeatureSmoke {
             weeklyOnly: true, weeklyResetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600),
             showResetCountdown: true)
         let claudeBase = ClaudeUsageSnapshot(
-            fiveHour: ClaudeUsageWindow(usedPercentage: 24, resetsAt: now.addingTimeInterval(3 * 3600 + 12 * 60)),
+            fiveHour: ClaudeUsageWindow(usedPercentage: 24, resetsAt: now.addingTimeInterval(2 * 3600 + 10 * 60)),
             sevenDay: ClaudeUsageWindow(usedPercentage: 57, resetsAt: now.addingTimeInterval(2 * 86400 + 3 * 3600)),
             observedAt: now, source: .nativeBridge, isStale: false, accountVerified: true)
         let claudeWithFableSnapshot = ClaudeUsageSnapshot(
             fiveHour: claudeBase.fiveHour, sevenDay: claudeBase.sevenDay,
-            fable: ClaudeUsageWindow(usedPercentage: 38, resetsAt: now.addingTimeInterval(2 * 86400 + 4 * 3600)),
+            fable: ClaudeUsageWindow(usedPercentage: 38, resetsAt: claudeBase.sevenDay?.resetsAt),
             observedAt: now, source: .nativeBridge, isStale: false, accountVerified: true)
         let claudeNoFable = ClaudeIconRenderer.render(snapshot: claudeBase,
             primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,

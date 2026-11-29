@@ -658,8 +658,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         IconRenderer.menuBarResetCountdown(resetAt: resetAt, now: now, show: show)?.string ?? ""
     }
 
-    private static func claudeRenderedResetCountdowns(
-        snapshot: ClaudeUsageSnapshot?, showFable: Bool, showResetCountdown: Bool, now: Date
+    static func claudeRenderedResetCountdowns(
+        snapshot: ClaudeUsageSnapshot?, showResetCountdown: Bool, now: Date
     ) -> [String] {
         let usable = snapshot.map { $0.accountVerified && now.timeIntervalSince($0.observedAt) <= 86400 } ?? false
         func current(_ window: ClaudeUsageWindow?) -> ClaudeUsageWindow? {
@@ -667,21 +667,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   window.resetsAt.map({ $0 > now }) ?? true else { return nil }
             return window
         }
-        let weekly = current(snapshot?.sevenDay)
-        let fable = showFable ? current(snapshot?.fable) : nil
-        return [
-            Self.renderedResetCountdown(resetAt: weekly?.resetsAt, now: now, show: showResetCountdown),
-            Self.renderedResetCountdown(resetAt: fable?.resetsAt, now: now, show: showResetCountdown),
-        ]
+        return [current(snapshot?.fiveHour), current(snapshot?.sevenDay)].map { window in
+            Self.renderedResetCountdown(resetAt: window?.resetsAt, now: now, show: showResetCountdown)
+        }
     }
 
-    private static func externalRenderedResetCountdowns(
-        provider: ProviderID, snapshot: ProviderUsageSnapshot?, showResetCountdown: Bool, now: Date
+    static func externalRenderedResetCountdowns(
+        snapshot: ProviderUsageSnapshot?, showResetCountdown: Bool, now: Date
     ) -> [String] {
         ProviderQuotaPresentation.selectedBuckets(snapshot).map { bucket in
-            let title = bucket.title.lowercased()
-            guard title.contains("week") || (provider == .glm && bucket.id == "monthly-tools") else { return "" }
-            return Self.renderedResetCountdown(resetAt: bucket.resetAt, now: now, show: showResetCountdown)
+            Self.renderedResetCountdown(resetAt: bucket.resetAt, now: now, show: showResetCountdown)
         }
     }
 
@@ -701,7 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showResetCountdown: showResetCountdown,
             now: now)
         self.claudeMenuCountdownTexts = Self.claudeRenderedResetCountdowns(
-            snapshot: status?.usage, showFable: showFable, showResetCountdown: showResetCountdown, now: now)
+            snapshot: status?.usage, showResetCountdown: showResetCountdown, now: now)
         let label = self.claudeStore.profiles.first(where: { $0.id == self.claudeStore.selectedID })?.label ?? "Claude Code"
         let usageResets: String
         if let usage = status?.usage {
@@ -775,7 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 countdowns = self.claudeMenuCountdownTexts
             case .antigravity, .glm:
                 countdowns = Self.externalRenderedResetCountdowns(
-                    provider: provider, snapshot: self.externalStore?.snapshots[provider],
+                    snapshot: self.externalStore?.snapshots[provider],
                     showResetCountdown: showResetCountdown, now: now)
             }
             return provider.rawValue + ":" + countdowns.joined(separator: "\u{1F}")
