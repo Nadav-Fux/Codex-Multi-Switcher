@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var codexMenuImage: NSImage?
     private var claudeMenuImage: NSImage?
+    private var codexMenuCountdownText = ""
+    private var claudeMenuCountdownTexts: [String] = ["", ""]
     private var codexMenuTooltip = "Codex — usage unavailable"
     private var claudeMenuTooltip = "Claude Code — usage unavailable"
     private var lastMenuBarSignature: String?
@@ -17,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var claudeRefreshTimer: Timer?
     private var externalStore: ExternalProviderStore!
     private var externalRefreshTimer: Timer?
+    private var menuBarDisplayRefreshTimer: Timer?
     private var store: ProfileStore!
     private var usageProvider: UsageProvider!
     private var resetScheduler: BankedResetScheduler!
@@ -160,10 +163,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.claudeRefreshTimer = claudeTimer
         self.externalStore.refresh(respectingVisibility: true)
         let externalTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.externalStore.refresh(respectingVisibility: true); self?.updateIcon() }
+            MainActor.assumeIsolated { self?.externalStore.refresh(respectingVisibility: true) }
         }
         RunLoop.main.add(externalTimer, forMode: .common)
         self.externalRefreshTimer = externalTimer
+        let displayTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshMenuBarDisplay()
+            }
+        }
+        RunLoop.main.add(displayTimer, forMode: .common)
+        self.menuBarDisplayRefreshTimer = displayTimer
         if self.canHandleRecoveryNotices {
             self.registerRecoveryNoticeObserver()
         }
@@ -266,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.activeRefreshTimer?.invalidate()
         self.claudeRefreshTimer?.invalidate()
         self.externalRefreshTimer?.invalidate()
+        self.menuBarDisplayRefreshTimer?.invalidate()
         self.menuRefreshRetryTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -492,14 +503,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Icon
 
-    func updateIcon() {
+    func updateIcon(composite: Bool = true) {
         guard self.store != nil, self.statusItem != nil else { return }
+        defer {
+            if composite { self.updateCombinedIcon() }
+        }
         let displayedId = self.store.liveProfileId
             ?? ((AppInfo.isPreview || AppInfo.isLocalBuild) ? self.store.config.activeProfile : nil)
         guard let displayedId else {
             self.codexMenuImage = IconRenderer.renderEmpty()
+            self.codexMenuCountdownText = ""
             self.codexMenuTooltip = "Codex — usage unavailable"
-            self.updateCombinedIcon()
             return
         }
 
@@ -512,14 +526,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ? max(0, min(100, 100 - snap.primaryUsedPercent)) : nil
             let secondaryRemaining: Int? = snap.hasSecondaryWindow && (snap.secondaryResetAt.map { $0 > now } ?? true)
                 ? max(0, min(100, 100 - snap.secondaryUsedPercent)) : nil
+            let showResetCountdown = MenuBarDisplayPreferences.showsWeeklyResetCountdown()
             self.codexMenuImage = IconRenderer.render(
                 primaryRemainingPercent: primaryRemaining,
                 secondaryRemainingPercent: secondaryRemaining,
                 primaryShowsUsed: UserDefaults.standard.bool(forKey: QuotaDisplayPreferences.primaryKey),
                 secondaryShowsUsed: UserDefaults.standard.bool(forKey: QuotaDisplayPreferences.secondaryKey), cached: cached,
                 weeklyOnly: weeklyOnly, weeklyResetAt: snap.secondaryResetAt,
-                showResetCountdown: UserDefaults.standard.object(forKey: "showWeeklyResetCountdown") == nil
-                    || UserDefaults.standard.bool(forKey: "showWeeklyResetCountdown"))
+                showResetCountdown: showResetCountdown)
+            self.codexMenuCountdownText = weeklyOnly
+                ? Self.renderedResetCountdown(resetAt: snap.secondaryResetAt, now: now, show: showResetCountdown)
+                : ""
             let profileLabel = self.store.config.profiles
                 .first(where: { $0.id == displayedId })?.label ?? "Profile \(displayedId)"
             let profileState = self.store.liveProfileId == displayedId ? "Active" : "Selected"
@@ -529,9 +546,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 "Codex · \(profileState) \(profileLabel) · \(cached ? "Cached observation" : "Current usage")\(primaryDescription) · Week: \(secondaryRemaining.map { "\($0)% left" } ?? "Not reported or awaiting update")\(resetDescription) · \(snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))"
         } else {
             self.codexMenuImage = IconRenderer.renderEmpty()
+            self.codexMenuCountdownText = ""
             self.codexMenuTooltip = "Codex Multi Switcher — usage unavailable"
         }
-        self.updateCombinedIcon()
     }
 
     @objc private func quotaDisplayChanged() {
@@ -618,21 +635,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func updateClaudeIcon() {
+    private static func resetSummary(_ windows: [(String, Date?)], now: Date = Date()) -> String {
+        let text = windows.compactMap { item -> String? in
+            guard let resetAt = item.1, resetAt > now else { return nil }
+            return "\(item.0) \(resetAt.formatted(date: .abbreviated, time: .shortened))"
+        }.joined(separator: ", ")
+        return text.isEmpty ? "" : " · Resets: \(text)"
+    }
+
+    private static func externalResetSummary(_ snapshot: ProviderUsageSnapshot?, now: Date = Date()) -> String {
+        guard let snapshot else { return "" }
+        let windows = ProviderQuotaPresentation.selectedBuckets(snapshot).map { bucket -> (String, Date?) in
+            let title = snapshot.provider == .antigravity
+                ? (bucket.group == .gemini ? "Gemini " : "Other ") + bucket.title
+                : bucket.title
+            return (title, bucket.resetAt)
+        }
+        return Self.resetSummary(windows, now: now)
+    }
+
+    private static func renderedResetCountdown(resetAt: Date?, now: Date, show: Bool) -> String {
+        IconRenderer.menuBarResetCountdown(resetAt: resetAt, now: now, show: show)?.string ?? ""
+    }
+
+    private static func claudeRenderedResetCountdowns(
+        snapshot: ClaudeUsageSnapshot?, showFable: Bool, showResetCountdown: Bool, now: Date
+    ) -> [String] {
+        let usable = snapshot.map { $0.accountVerified && now.timeIntervalSince($0.observedAt) <= 86400 } ?? false
+        func current(_ window: ClaudeUsageWindow?) -> ClaudeUsageWindow? {
+            guard usable, let window, window.usedPercentage.isFinite,
+                  window.resetsAt.map({ $0 > now }) ?? true else { return nil }
+            return window
+        }
+        let weekly = current(snapshot?.sevenDay)
+        let fable = showFable ? current(snapshot?.fable) : nil
+        return [
+            Self.renderedResetCountdown(resetAt: weekly?.resetsAt, now: now, show: showResetCountdown),
+            Self.renderedResetCountdown(resetAt: fable?.resetsAt, now: now, show: showResetCountdown),
+        ]
+    }
+
+    private static func externalRenderedResetCountdowns(
+        provider: ProviderID, snapshot: ProviderUsageSnapshot?, showResetCountdown: Bool, now: Date
+    ) -> [String] {
+        ProviderQuotaPresentation.selectedBuckets(snapshot).map { bucket in
+            let title = bucket.title.lowercased()
+            guard title.contains("week") || (provider == .glm && bucket.id == "monthly-tools") else { return "" }
+            return Self.renderedResetCountdown(resetAt: bucket.resetAt, now: now, show: showResetCountdown)
+        }
+    }
+
+    private func updateClaudeIcon(composite: Bool = true) {
         guard self.claudeStore != nil else { return }
         let defaults = UserDefaults.standard
         let status = self.claudeStore.statuses[self.claudeStore.selectedID]
+        let now = Date()
+        let showFable = MenuBarDisplayPreferences.showsClaudeFableInMenuBar(in: defaults)
+        let showResetCountdown = MenuBarDisplayPreferences.showsWeeklyResetCountdown(in: defaults)
         self.claudeMenuImage = ClaudeIconRenderer.render(
             snapshot: status?.usage,
-            primaryShowsUsed: defaults.bool(forKey: "claudePrimaryQuotaShowsUsed"),
-            secondaryShowsUsed: defaults.bool(forKey: "claudeSecondaryQuotaShowsUsed"))
+            primaryShowsUsed: defaults.bool(forKey: ClaudeQuotaPreferences.fiveHourKey),
+            secondaryShowsUsed: defaults.bool(forKey: ClaudeQuotaPreferences.weekKey),
+            fableShowsUsed: defaults.bool(forKey: ClaudeQuotaPreferences.fableKey),
+            showFable: showFable,
+            showResetCountdown: showResetCountdown,
+            now: now)
+        self.claudeMenuCountdownTexts = Self.claudeRenderedResetCountdowns(
+            snapshot: status?.usage, showFable: showFable, showResetCountdown: showResetCountdown, now: now)
         let label = self.claudeStore.profiles.first(where: { $0.id == self.claudeStore.selectedID })?.label ?? "Claude Code"
+        let usageResets: String
+        if let usage = status?.usage {
+            usageResets = Self.resetSummary([
+                ("5-hour", usage.fiveHour?.resetsAt),
+                ("weekly", usage.sevenDay?.resetsAt),
+                ("Fable weekly", showFable ? usage.fable?.resetsAt : nil),
+            ])
+        } else {
+            usageResets = ""
+        }
         if let usage = status?.usage, !usage.isStale, usage.accountVerified {
             self.claudeMenuTooltip = "Claude Code · \(label) · Last observed usage · \(usage.observedAt.formatted(date: .abbreviated, time: .shortened))"
+                + usageResets
         } else {
             let reason = status?.error ?? "Waiting for current quota."
-            self.claudeMenuTooltip = "Claude Code · \(label) · \(reason) Open Settings → Claude Code for details."
+            self.claudeMenuTooltip = "Claude Code · \(label) · \(reason) Open Settings → Claude Code for details." + usageResets
         }
+        if composite { self.updateCombinedIcon() }
+    }
+
+    private func refreshMenuBarDisplay() {
+        self.updateIcon(composite: false)
+        self.updateClaudeIcon(composite: false)
         self.updateCombinedIcon()
     }
 
@@ -645,6 +738,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        let now = Date()
+        let showResetCountdown = MenuBarDisplayPreferences.showsWeeklyResetCountdown()
         let providers = ProviderVisibility.selection()
         let selected = providers.map { provider -> (NSImage, String) in
             switch provider {
@@ -653,7 +748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 primaryShowsUsed: false, secondaryShowsUsed: false), "Claude Code")
             case .antigravity, .glm:
                 return (ExternalProviderIconRenderer.render(provider: provider,
-                    snapshot: self.externalStore?.snapshots[provider]), provider.displayName)
+                    snapshot: self.externalStore?.snapshots[provider],
+                    showResetCountdown: showResetCountdown, now: now), provider.displayName)
             }
         }
         let image = MenuBarCompositeRenderer.render(selected: selected)
@@ -666,11 +762,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let message = ProviderQuotaPresentation.message(snapshot, provider: provider)
                 return provider.displayName + " · " + (message.isEmpty ? "Current subscription quota" : message)
                     + (snapshot?.account?.displayName.map { " · " + $0 } ?? "")
+                    + Self.externalResetSummary(snapshot)
             }
         }.joined(separator: "\n")
         let summary = image.accessibilityDescription ?? ""
-        let signature = "\(summary)|\(image.size.width)x\(image.size.height)|\(tooltip)"
-        let now = Date()
+        let countdownSignature = providers.map { provider -> String in
+            let countdowns: [String]
+            switch provider {
+            case .codex:
+                countdowns = [self.codexMenuCountdownText]
+            case .claude:
+                countdowns = self.claudeMenuCountdownTexts
+            case .antigravity, .glm:
+                countdowns = Self.externalRenderedResetCountdowns(
+                    provider: provider, snapshot: self.externalStore?.snapshots[provider],
+                    showResetCountdown: showResetCountdown, now: now)
+            }
+            return provider.rawValue + ":" + countdowns.joined(separator: "\u{1F}")
+        }.joined(separator: "\u{1E}")
+        let signature = "\(summary)|\(image.size.width)x\(image.size.height)|\(tooltip)|\(countdownSignature)"
         if signature == self.lastMenuBarSignature,
             let lastSetAt = self.lastMenuBarImageSetAt,
             now.timeIntervalSince(lastSetAt) < 300 {

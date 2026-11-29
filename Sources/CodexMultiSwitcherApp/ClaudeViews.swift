@@ -2,7 +2,7 @@ import CodexProfileCore
 import SwiftUI
 
 /// Claude preferences deliberately have their own storage keys.
-private enum ClaudeQuotaPreferences {
+enum ClaudeQuotaPreferences {
     static let fiveHourKey = "claudePrimaryQuotaShowsUsed"
     static let weekKey = "claudeSecondaryQuotaShowsUsed"
     static let modelWeekKey = "claudeModelWeeklyQuotaShowsUsed"
@@ -49,6 +49,7 @@ struct ClaudeProfilesTab: View {
     @ObservedObject var toast: ToastState
     @AppStorage(ProviderVisibility.key) private var menuBarProviders = ""
     @AppStorage("showClaudeInMenuBar") private var legacyShowClaude = true
+    @AppStorage(MenuBarDisplayPreferences.claudeFableKey) private var showFableInMenuBar = true
     @State private var detailID: String?
     @State private var label = ""
     @State private var editingID: String?
@@ -156,6 +157,8 @@ struct ClaudeProfilesTab: View {
                     set: { show in
                         ProviderVisibility.set(.claude, visible: show)
                     }))
+                Toggle("Show Fable in the menu bar", isOn: $showFableInMenuBar)
+                    .help("Show the Fable weekly quota as a second column in the Claude menu-bar indicator when Claude reports it.")
                 ClaudeConnectionBanner(state: state, authorizing: store.isAuthorizingCredential,
                                        onConnect: { store.connectNativeAccount(id: profile.id) },
                                        onSignIn: {

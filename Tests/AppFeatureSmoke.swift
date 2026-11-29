@@ -71,13 +71,14 @@ struct AppFeatureSmoke {
             weeklyOnly: true, weeklyResetAt: weeklyReset)
         let weeklyCompact = IconRenderer.render(primaryRemainingPercent: nil, secondaryRemainingPercent: 95,
             weeklyOnly: true, weeklyResetAt: weeklyReset, showResetCountdown: false)
-        try Self.require(weeklyBadge.size.height == 23 && weeklyBadge.size.width < 160 &&
+        try Self.require(weeklyBadge.size.height == 23 && weeklyBadge.size.width < 120 &&
             weeklyBadge.accessibilityDescription?.contains("week 95 percent remaining") == true &&
-            weeklyBadge.accessibilityDescription?.contains("5 hours") == false,
-            "Weekly-only badge is a single bounded number without a five-hour label")
-        try Self.require(weeklyCompact.size.width < weeklyBadge.size.width &&
-            weeklyCompact.accessibilityDescription?.contains("resets") == false,
-            "Weekly reset countdown can be hidden")
+            weeklyBadge.accessibilityDescription?.contains("5 hours") == false &&
+            weeklyBadge.accessibilityDescription?.contains("resets") == true,
+            "Weekly-only badge is a compact two-line number and countdown without a five-hour label")
+        try Self.require(weeklyCompact.size.width <= weeklyBadge.size.width &&
+            weeklyCompact.accessibilityDescription?.contains("resets") == true,
+            "The visual weekly countdown can be hidden while the exact reset remains accessible")
         try Self.require(IconRenderer.render(primaryRemainingPercent: nil, secondaryRemainingPercent: 95,
             secondaryShowsUsed: true, weeklyOnly: true).accessibilityDescription?.contains("week 5 percent used") == true,
             "Weekly-only badge respects its independent used preference")
@@ -100,9 +101,38 @@ struct AppFeatureSmoke {
         try Self.require(expiredBadge.accessibilityDescription?.contains("5 hours unavailable") == true &&
             expiredBadge.accessibilityDescription?.contains("week 70 percent remaining") == true,
             "Expired window stays unavailable without hiding a current independent window")
+        let weeklyClaudeReset = Date().addingTimeInterval(2 * 86400 + 3 * 3600)
+        let fableClaude = ClaudeUsageSnapshot(
+            fiveHour: ClaudeUsageWindow(usedPercentage: 25, resetsAt: Date().addingTimeInterval(2 * 3600)),
+            sevenDay: ClaudeUsageWindow(usedPercentage: 57, resetsAt: weeklyClaudeReset),
+            fable: ClaudeUsageWindow(usedPercentage: 40, resetsAt: weeklyClaudeReset.addingTimeInterval(3600)),
+            observedAt: Date(), source: .nativeBridge, isStale: false, accountVerified: true)
+        let fableBadge = ClaudeIconRenderer.render(snapshot: fableClaude,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
+            showFable: true)
+        let hiddenFableBadge = ClaudeIconRenderer.render(snapshot: fableClaude,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
+            showFable: false)
+        try Self.require(fableBadge.size.height == 23 &&
+            fableBadge.accessibilityDescription?.contains("Fable week 60 percent remaining") == true &&
+            fableBadge.accessibilityDescription?.contains("resets") == true &&
+            hiddenFableBadge.accessibilityDescription?.contains("Fable") == false &&
+            hiddenFableBadge.size.width < fableBadge.size.width,
+            "Fable forms a second optional Claude menu-bar column with reset accessibility")
+        let usedFableBadge = ClaudeIconRenderer.render(snapshot: fableClaude,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: true,
+            showFable: true)
+        try Self.require(usedFableBadge.accessibilityDescription?.contains("Fable week 40 percent used") == true,
+            "Fable respects its independent Used/Left preference")
         let preferenceSuite = "fixture-menu-providers-\(UUID().uuidString)"
         let providerDefaults = UserDefaults(suiteName: preferenceSuite)!
         defer { providerDefaults.removePersistentDomain(forName: preferenceSuite) }
+        try Self.require(MenuBarDisplayPreferences.showsWeeklyResetCountdown(in: providerDefaults) &&
+            MenuBarDisplayPreferences.showsClaudeFableInMenuBar(in: providerDefaults),
+            "Menu-bar countdowns and the Fable column default on")
+        providerDefaults.set(false, forKey: MenuBarDisplayPreferences.claudeFableKey)
+        try Self.require(!MenuBarDisplayPreferences.showsClaudeFableInMenuBar(in: providerDefaults),
+            "The Fable menu-bar preference is independently stored")
         try Self.require(MenuBarProviders.selection(in: providerDefaults) == .both,
             "Default providers preserve both indicators")
         providerDefaults.set(false, forKey: "showClaudeInMenuBar")
@@ -117,6 +147,18 @@ struct AppFeatureSmoke {
         providerDefaults.set("invalid", forKey: MenuBarProviders.key)
         try Self.require(MenuBarProviders.selection(in: providerDefaults) == .both,
             "Invalid selection falls back to visible providers")
+        let glmSnapshot = ProviderUsageSnapshot(provider: .glm,
+            buckets: [
+                ProviderUsageBucket(id: "five-hour", title: "5 hour", remainingFraction: 0.8,
+                    resetAt: Date().addingTimeInterval(3 * 3600)),
+                ProviderUsageBucket(id: "weekly", title: "Weekly", remainingFraction: 0.6,
+                    resetAt: Date().addingTimeInterval(2 * 86400 + 4 * 3600)),
+            ], observedAt: Date(), source: "fixture", accountVerified: true)
+        let glmBadge = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmSnapshot)
+        try Self.require(glmBadge.size.height == 23 &&
+            glmBadge.accessibilityDescription?.contains("Weekly 60 percent remaining") == true &&
+            glmBadge.accessibilityDescription?.contains("resets") == true,
+            "GLM weekly rows carry reset countdown accessibility")
         let combined = MenuBarCompositeRenderer.render(selected: [(weeklyBadge, "Codex"), (claudeBadge, "Claude Code")])
         try Self.require(combined.size.height == 23 && !combined.isTemplate &&
             combined.size.width == ceil(weeklyBadge.size.width) + ceil(claudeBadge.size.width) + 8 &&
@@ -261,7 +303,113 @@ struct AppFeatureSmoke {
         try reopened.removeProfile(unconfigured.id)
         try Self.require(!reopened.config.profiles.contains(where: { $0.id == unconfigured.id }),
             "An old Not set up profile can be removed without a saved credential")
+        try Self.writeIconPreviews()
         print("PASS: app display modes, login-item validation, durable reset retry, manual no-op, expiry/account guards, duplicate prevention, and corrupt-storage preservation")
+    }
+
+    @MainActor
+    private static func writeIconPreviews() throws {
+        guard let path = ProcessInfo.processInfo.environment["ICON_PREVIEW_DIR"], !path.isEmpty else { return }
+        let now = Date()
+        let directory = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let codex = IconRenderer.render(primaryRemainingPercent: nil, secondaryRemainingPercent: 64,
+            weeklyOnly: true, weeklyResetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600),
+            showResetCountdown: true)
+        let claudeBase = ClaudeUsageSnapshot(
+            fiveHour: ClaudeUsageWindow(usedPercentage: 24, resetsAt: now.addingTimeInterval(3 * 3600 + 12 * 60)),
+            sevenDay: ClaudeUsageWindow(usedPercentage: 57, resetsAt: now.addingTimeInterval(2 * 86400 + 3 * 3600)),
+            observedAt: now, source: .nativeBridge, isStale: false, accountVerified: true)
+        let claudeWithFableSnapshot = ClaudeUsageSnapshot(
+            fiveHour: claudeBase.fiveHour, sevenDay: claudeBase.sevenDay,
+            fable: ClaudeUsageWindow(usedPercentage: 38, resetsAt: now.addingTimeInterval(2 * 86400 + 4 * 3600)),
+            observedAt: now, source: .nativeBridge, isStale: false, accountVerified: true)
+        let claudeNoFable = ClaudeIconRenderer.render(snapshot: claudeBase,
+            primaryShowsUsed: false, secondaryShowsUsed: false, showFable: true,
+            showResetCountdown: true, now: now)
+        let claudeFable = ClaudeIconRenderer.render(snapshot: claudeWithFableSnapshot,
+            primaryShowsUsed: false, secondaryShowsUsed: false, fableShowsUsed: false,
+            showFable: true, showResetCountdown: true, now: now)
+        let glmSnapshot = ProviderUsageSnapshot(provider: .glm,
+            buckets: [
+                ProviderUsageBucket(id: "five-hour", title: "5 hour", remainingFraction: 0.82,
+                    resetAt: now.addingTimeInterval(3 * 3600 + 12 * 60)),
+                ProviderUsageBucket(id: "weekly", title: "Weekly", remainingFraction: 0.61,
+                    resetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600)),
+            ], observedAt: now, source: "preview", accountVerified: true)
+        let glm = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmSnapshot,
+            showResetCountdown: true, now: now)
+        let antigravityTwoSnapshot = ProviderUsageSnapshot(provider: .antigravity,
+            buckets: [
+                ProviderUsageBucket(id: "gemini-weekly", title: "Weekly", remainingFraction: 0.72,
+                    resetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600), group: .gemini),
+                ProviderUsageBucket(id: "gemini-5h", title: "5 hour", remainingFraction: 0.91,
+                    resetAt: now.addingTimeInterval(3 * 3600 + 12 * 60), group: .gemini),
+            ], observedAt: now, source: "preview", accountVerified: true)
+        let antigravityFourSnapshot = ProviderUsageSnapshot(provider: .antigravity,
+            buckets: antigravityTwoSnapshot.buckets + [
+                ProviderUsageBucket(id: "other-weekly", title: "Weekly", remainingFraction: 0.43,
+                    resetAt: now.addingTimeInterval(1 * 86400 + 7 * 3600), group: .other),
+                ProviderUsageBucket(id: "other-5h", title: "5 hour", remainingFraction: 0.68,
+                    resetAt: now.addingTimeInterval(2 * 3600 + 30 * 60), group: .other),
+            ], observedAt: now, source: "preview", accountVerified: true)
+        let antigravityTwo = ExternalProviderIconRenderer.render(provider: .antigravity,
+            snapshot: antigravityTwoSnapshot, showResetCountdown: true, now: now)
+        let antigravityFour = ExternalProviderIconRenderer.render(provider: .antigravity,
+            snapshot: antigravityFourSnapshot, showResetCountdown: true, now: now)
+        let composite = MenuBarCompositeRenderer.render(selected: [
+            (codex, "Codex"),
+            (claudeFable, "Claude Code"),
+            (antigravityFour, "Antigravity"),
+            (glm, "GLM / Z.ai"),
+        ])
+        let images: [(String, NSImage)] = [
+            ("codex-countdown.png", codex),
+            ("claude-no-fable.png", claudeNoFable),
+            ("claude-fable.png", claudeFable),
+            ("glm.png", glm),
+            ("antigravity-2-windows.png", antigravityTwo),
+            ("antigravity-4-windows.png", antigravityFour),
+            ("composite-all.png", composite),
+        ]
+        for (name, image) in images {
+            try Self.writePNG(image, to: directory.appendingPathComponent(name), scale: 2)
+        }
+        print("Icon previews written to \(directory.path)")
+    }
+
+    private static func writePNG(_ image: NSImage, to url: URL, scale: CGFloat) throws {
+        guard image.size.width.isFinite, image.size.height.isFinite,
+              image.size.width > 0, image.size.height > 0 else {
+            throw Failure(message: "Cannot preview an empty image")
+        }
+        let pixelWidth = max(1, Int(ceil(image.size.width * scale)))
+        let pixelHeight = max(1, Int(ceil(image.size.height * scale)))
+        guard let representation = NSBitmapImageRep(bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth, pixelsHigh: pixelHeight, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+            throw Failure(message: "Cannot allocate an icon preview bitmap")
+        }
+        if let bitmap = representation.bitmapData {
+            memset(bitmap, 0, representation.bytesPerRow * representation.pixelsHigh)
+        }
+        guard let context = NSGraphicsContext(bitmapImageRep: representation) else {
+            throw Failure(message: "Cannot create an icon preview graphics context")
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: scale, y: scale)
+        image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero,
+                   operation: .sourceOver, fraction: 1, respectFlipped: true,
+                   hints: [.interpolation: NSImageInterpolation.high])
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = representation.representation(using: .png, properties: [:]) else {
+            throw Failure(message: "Cannot encode an icon preview PNG")
+        }
+        try data.write(to: url, options: .atomic)
     }
 
     private static let fake = #"""

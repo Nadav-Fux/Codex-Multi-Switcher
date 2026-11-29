@@ -12,10 +12,17 @@ enum ExternalProviderIconRenderer {
         return nil
     }()
 
-    static func render(provider: ProviderID, snapshot: ProviderUsageSnapshot?) -> NSImage {
+    private struct Row {
+        let number: NSAttributedString
+        let label: NSAttributedString
+        let countdown: NSAttributedString?
+    }
+
+    static func render(provider: ProviderID, snapshot: ProviderUsageSnapshot?,
+                       showResetCountdown: Bool = true, now: Date = Date()) -> NSImage {
         let buckets = ProviderQuotaPresentation.selectedBuckets(snapshot)
-        let rows = buckets.map { bucket -> (NSAttributedString, NSAttributedString) in
-            let remaining = ProviderQuotaPresentation.remaining(bucket, snapshot: snapshot)
+        let rows = buckets.map { bucket -> Row in
+            let remaining = ProviderQuotaPresentation.remaining(bucket, snapshot: snapshot, at: now)
             let used = UserDefaults.standard.bool(forKey: ProviderQuotaPresentation.modeKey(provider, bucket))
             let amount = remaining.map { used ? 100 - $0 : $0 }
             let value = amount.map { "\(Int($0.rounded()))%" } ?? "?"
@@ -23,21 +30,32 @@ enum ExternalProviderIconRenderer {
             let text = NSAttributedString(string: value, attributes: IconRenderer.quotaTextAttributes(
                 font: .monospacedDigitSystemFont(ofSize: 10, weight: .bold), color: color))
             let label = NSAttributedString(string: labelFor(bucket, provider: provider), attributes: IconRenderer.quotaTextAttributes(
-                font: .systemFont(ofSize: 8, weight: .medium), color: .white))
-            return (text, label)
+                font: .systemFont(ofSize: 7.5, weight: .medium), color: .white))
+            let countdown = Self.countdown(for: bucket, provider: provider, snapshot: snapshot,
+                showResetCountdown: showResetCountdown, now: now)
+            return Row(number: text, label: label, countdown: countdown)
         }
         let identifier = NSAttributedString(string: provider == .antigravity ? "AG" : "Z", attributes: IconRenderer.quotaTextAttributes(
             font: .systemFont(ofSize: 10, weight: .bold), color: .white))
-        let numberWidth = rows.map { $0.0.size().width }.max() ?? 8
-        let labelWidth = rows.map { $0.1.size().width }.max() ?? 0
         let logo = provider == .antigravity ? antigravityLogo : nil
         let prefixWidth = logo != nil ? CGFloat(26) : identifier.size().width + 5
-        // Two rows per column; three or four windows spill into a second column.
-        let columnWidth = numberWidth + 3 + labelWidth
         let columnGap: CGFloat = 6
-        let columns = max(1, (rows.count + 1) / 2)
-        let size = NSSize(width: ceil(prefixWidth + CGFloat(columns) * columnWidth
-                                      + CGFloat(columns - 1) * columnGap + 2), height: 23)
+        let columnCount = max(1, (rows.count + 1) / 2)
+        let labelNumberGap: CGFloat = 2
+        let countdownGap: CGFloat = 2
+        var columnWidths: [CGFloat] = []
+        var columnMetrics: [(labelWidth: CGFloat, numberWidth: CGFloat, countdownWidth: CGFloat)] = []
+        for column in 0..<columnCount {
+            let columnRows = rows.enumerated().filter { $0.offset / 2 == column }.map { $0.element }
+            let labelWidth = columnRows.map { $0.label.size().width }.max() ?? 0
+            let numberWidth = columnRows.map { $0.number.size().width }.max() ?? 8
+            let countdownWidth = columnRows.compactMap { $0.countdown?.size().width }.max() ?? 0
+            columnMetrics.append((labelWidth: labelWidth, numberWidth: numberWidth, countdownWidth: countdownWidth))
+            columnWidths.append(labelWidth + labelNumberGap + numberWidth
+                + (countdownWidth > 0 ? countdownGap + countdownWidth : 0))
+        }
+        let columnsWidth = columnWidths.reduce(0, +) + columnGap * CGFloat(columnCount - 1)
+        let size = NSSize(width: ceil(prefixWidth + columnsWidth + 2), height: 23)
         let image = NSImage(size: size, flipped: true) { _ in
             if let logo {
                 logo.draw(in: NSRect(x: 0, y: 0, width: 23, height: 23), from: .zero,
@@ -51,22 +69,48 @@ enum ExternalProviderIconRenderer {
                     font: .systemFont(ofSize: 10, weight: .semibold), color: IconRenderer.cachedQuotaColor))
                 unknown.draw(at: NSPoint(x: prefixWidth, y: (23 - unknown.size().height) / 2))
             }
+            var columnX: [CGFloat] = []
+            var x = prefixWidth
+            for width in columnWidths {
+                columnX.append(x)
+                x += width + columnGap
+            }
+            let rowHeight: CGFloat = rows.count == 1 ? 23 : 11.5
             for (index, row) in rows.enumerated() {
-                let rowHeight: CGFloat = rows.count == 1 ? 23 : 11.5
+                let column = index / 2
+                let metrics = columnMetrics[column]
                 let y = CGFloat(index % 2) * rowHeight
-                let x = prefixWidth + CGFloat(index / 2) * (columnWidth + columnGap)
-                row.0.draw(at: NSPoint(x: x + numberWidth - row.0.size().width, y: y + (rowHeight - row.0.size().height) / 2))
-                row.1.draw(at: NSPoint(x: x + numberWidth + 3, y: y + (rowHeight - row.1.size().height) / 2))
+                let rowX = columnX[column]
+                let numberX = rowX + metrics.labelWidth + labelNumberGap
+                row.label.draw(at: NSPoint(x: rowX,
+                    y: y + (rowHeight - row.label.size().height) / 2))
+                row.number.draw(at: NSPoint(x: numberX + metrics.numberWidth - row.number.size().width,
+                    y: y + (rowHeight - row.number.size().height) / 2))
+                if let countdown = row.countdown {
+                    countdown.draw(at: NSPoint(x: numberX + metrics.numberWidth + countdownGap,
+                        y: y + (rowHeight - countdown.size().height) / 2))
+                }
             }
             return true
         }
         image.isTemplate = false
         image.accessibilityDescription = provider.displayName + ": " + (buckets.isEmpty ? "usage unavailable" : buckets.map { bucket in
-            let remaining = ProviderQuotaPresentation.remaining(bucket, snapshot: snapshot)
+            let remaining = ProviderQuotaPresentation.remaining(bucket, snapshot: snapshot, at: now)
             let used = UserDefaults.standard.bool(forKey: ProviderQuotaPresentation.modeKey(provider, bucket))
-            return bucket.title + (remaining.map { " \(Int((used ? 100 - $0 : $0).rounded())) percent \(used ? "used" : "remaining")" } ?? " unavailable")
+            let amount = remaining.map { " \(Int((used ? 100 - $0 : $0).rounded())) percent \(used ? "used" : "remaining")" } ?? " unavailable"
+            let reset = IconRenderer.resetAccessibility(bucket.resetAt, now: now)
+            return bucket.title + amount + reset
         }.joined(separator: ", "))
         return image
+    }
+
+    private static func countdown(for bucket: ProviderUsageBucket, provider: ProviderID,
+                                  snapshot: ProviderUsageSnapshot?, showResetCountdown: Bool,
+                                  now: Date) -> NSAttributedString? {
+        let title = bucket.title.lowercased()
+        guard title.contains("week") || (provider == .glm && bucket.id == "monthly-tools") else { return nil }
+        return IconRenderer.menuBarResetCountdown(resetAt: bucket.resetAt, now: now,
+            cached: snapshot?.isCurrent(at: now) != true, show: showResetCountdown)
     }
 
     private static func labelFor(_ bucket: ProviderUsageBucket, provider: ProviderID) -> String {
