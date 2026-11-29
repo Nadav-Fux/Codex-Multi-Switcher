@@ -181,7 +181,7 @@ enum IconRenderer {
         guard show, let resetAt, resetAt > now else { return nil }
         let text = resetCountdown(from: resetAt, now: now)
         guard !text.isEmpty else { return nil }
-        let baseColor = NSColor(ResetCountdownColor.color(for: resetAt, now: now, isStale: cached))
+        let baseColor = NSColor(Color.secondary)
         return NSAttributedString(string: text, attributes: Self.quotaTextAttributes(
             font: .monospacedDigitSystemFont(ofSize: Self.resetCountdownFontSize, weight: .regular),
             color: baseColor.withAlphaComponent(0.88)))

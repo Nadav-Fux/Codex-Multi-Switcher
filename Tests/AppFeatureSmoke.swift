@@ -91,6 +91,14 @@ struct AppFeatureSmoke {
             "Missing resets omit their menu-bar countdown")
         try Self.require(IconRenderer.menuBarResetCountdown(resetAt: countdownNow.addingTimeInterval(3600),
             now: countdownNow, show: false) == nil, "The menu-bar countdown preference hides every window")
+        func menuBarCountdownColor(_ resetAt: Date) -> NSColor? {
+            IconRenderer.menuBarResetCountdown(resetAt: resetAt, now: countdownNow)?
+                .attributes(at: 0, effectiveRange: nil)[.foregroundColor] as? NSColor
+        }
+        let shortCountdownColor = menuBarCountdownColor(countdownNow.addingTimeInterval(2 * 3600))
+        let weeklyCountdownColor = menuBarCountdownColor(countdownNow.addingTimeInterval(2 * 86400 + 3 * 3600))
+        try Self.require(shortCountdownColor != nil && shortCountdownColor?.isEqual(weeklyCountdownColor) == true,
+            "Every menu-bar countdown uses the same legible dimmed colour")
         let claudeUsage = ClaudeUsageSnapshot(fiveHour: ClaudeUsageWindow(usedPercentage: 25),
             sevenDay: nil, observedAt: Date(), source: .nativeBridge, isStale: false, accountVerified: true)
         let claudeBadge = ClaudeIconRenderer.render(snapshot: claudeUsage, primaryShowsUsed: false, secondaryShowsUsed: true)
@@ -267,6 +275,20 @@ struct AppFeatureSmoke {
             ProviderUsageBucket(id: "other-weekly", title: "Weekly", remainingFraction: 0.43, group: .other),
             ProviderUsageBucket(id: "other-5h", title: "5 hour", remainingFraction: 0.68, group: .other),
         ]
+        let antigravityColumnOrder = ExternalProviderIconRenderer.menuBarColumns(
+            provider: .antigravity, buckets: antigravityRows).map { column in column.map(\.id) }
+        try Self.require(antigravityColumnOrder == [
+            ["gemini-5h", "gemini-weekly"],
+            ["other-5h", "other-weekly"],
+        ], "Antigravity columns draw each 5-hour row above its weekly row")
+        let mixedTwoWindowOrder = ExternalProviderIconRenderer.menuBarColumns(
+            provider: .antigravity, buckets: [antigravityRows[0], antigravityRows[3]]).map { column in column.map(\.id) }
+        try Self.require(mixedTwoWindowOrder == [["other-5h", "gemini-weekly"]],
+            "Two selected Antigravity windows also draw the 5-hour row above the weekly row")
+        let singleWindowOrder = ExternalProviderIconRenderer.menuBarColumns(
+            provider: .antigravity, buckets: [antigravityRows[0]]).map { column in column.map(\.id) }
+        try Self.require(singleWindowOrder == [["gemini-weekly"]],
+            "A single Antigravity window keeps its single-row behaviour")
         for resetIndex in antigravityRows.indices {
             let buckets = antigravityRows.enumerated().map { index, bucket in
                 ProviderUsageBucket(id: bucket.id, title: bucket.title, detail: bucket.detail,
@@ -484,20 +506,20 @@ struct AppFeatureSmoke {
             ], observedAt: now, source: "preview", accountVerified: true)
         let glm = ExternalProviderIconRenderer.render(provider: .glm, snapshot: glmSnapshot,
             showResetCountdown: true, now: now)
+        let geminiWeeklyPreview = ProviderUsageBucket(id: "gemini-weekly", title: "Weekly", remainingFraction: 0.72,
+            resetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600), group: .gemini)
+        let geminiFiveHourPreview = ProviderUsageBucket(id: "gemini-5h", title: "5 hour", remainingFraction: 0.91,
+            resetAt: now.addingTimeInterval(3 * 3600 + 12 * 60), group: .gemini)
+        let otherWeeklyPreview = ProviderUsageBucket(id: "other-weekly", title: "Weekly", remainingFraction: 0.43,
+            resetAt: now.addingTimeInterval(1 * 86400 + 7 * 3600), group: .other)
+        let otherFiveHourPreview = ProviderUsageBucket(id: "other-5h", title: "5 hour", remainingFraction: 0.68,
+            resetAt: now.addingTimeInterval(2 * 3600 + 30 * 60), group: .other)
         let antigravityTwoSnapshot = ProviderUsageSnapshot(provider: .antigravity,
-            buckets: [
-                ProviderUsageBucket(id: "gemini-weekly", title: "Weekly", remainingFraction: 0.72,
-                    resetAt: now.addingTimeInterval(2 * 86400 + 3 * 3600), group: .gemini),
-                ProviderUsageBucket(id: "gemini-5h", title: "5 hour", remainingFraction: 0.91,
-                    resetAt: now.addingTimeInterval(3 * 3600 + 12 * 60), group: .gemini),
-            ], observedAt: now, source: "preview", accountVerified: true)
+            buckets: [geminiWeeklyPreview, otherFiveHourPreview],
+            observedAt: now, source: "preview", accountVerified: true)
         let antigravityFourSnapshot = ProviderUsageSnapshot(provider: .antigravity,
-            buckets: antigravityTwoSnapshot.buckets + [
-                ProviderUsageBucket(id: "other-weekly", title: "Weekly", remainingFraction: 0.43,
-                    resetAt: now.addingTimeInterval(1 * 86400 + 7 * 3600), group: .other),
-                ProviderUsageBucket(id: "other-5h", title: "5 hour", remainingFraction: 0.68,
-                    resetAt: now.addingTimeInterval(2 * 3600 + 30 * 60), group: .other),
-            ], observedAt: now, source: "preview", accountVerified: true)
+            buckets: [geminiWeeklyPreview, geminiFiveHourPreview, otherWeeklyPreview, otherFiveHourPreview],
+            observedAt: now, source: "preview", accountVerified: true)
         let antigravityTwo = ExternalProviderIconRenderer.render(provider: .antigravity,
             snapshot: antigravityTwoSnapshot, showResetCountdown: true, now: now)
         let antigravityFour = ExternalProviderIconRenderer.render(provider: .antigravity,
