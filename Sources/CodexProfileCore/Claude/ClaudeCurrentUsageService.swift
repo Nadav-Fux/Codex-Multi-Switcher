@@ -331,7 +331,7 @@ public final class ClaudeCurrentUsageService: @unchecked Sendable {
                               ("seven_day_overage_included", snapshot.fable)] {
             if let window {
                 var value: [String: Any] = ["utilization": window.usedPercentage]
-                if let reset = window.resetsAt { value["resets_at"] = ISO8601DateFormatter().string(from: reset) }
+                if let reset = window.resetsAt { value["resets_at"] = reset.timeIntervalSince1970 }
                 normalized[key] = value
             }
         }
@@ -374,22 +374,14 @@ public final class ClaudeCurrentUsageService: @unchecked Sendable {
 
     private static func parseUsage(_ usage: [String: Any], observedAt: Date, now: Date) throws -> ClaudeUsageSnapshot {
         func window(_ key: String) -> ClaudeUsageWindow? {
-            guard let fields = usage[key] as? [String: Any], let used = fields["utilization"] as? NSNumber,
-                  CFGetTypeID(used) != CFBooleanGetTypeID(), used.doubleValue.isFinite,
-                  (0...100).contains(used.doubleValue) else { return nil }
-            var reset: Date?
-            if let text = fields["resets_at"] as? String {
-                let fractional = ISO8601DateFormatter()
-                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                reset = fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
-            }
-            return ClaudeUsageWindow(usedPercentage: used.doubleValue, resetsAt: reset)
+            ClaudeUsageWindowParsing.utilizationWindow(usage[key])
         }
         let five = window("five_hour"), seven = window("seven_day")
         guard five != nil || seven != nil else { throw ClaudeCurrentUsageError.invalidResponse }
         return ClaudeUsageSnapshot(fiveHour: five, sevenDay: seven,
                                    modelWeekly: window("seven_day_sonnet") ?? window("seven_day_opus"),
-                                   fable: window("seven_day_overage_included"),
+                                   fable: ClaudeUsageWindowParsing.weeklyScopedFableWindow(in: usage)
+                                       ?? window("seven_day_overage_included"),
                                    observedAt: observedAt, source: .oauthUsage,
                                    isStale: now.timeIntervalSince(observedAt) > Self.cacheFreshness, accountVerified: true,
                                    resets: ClaudeLimitReset.parse(usage["cedar_ember"]))

@@ -33,12 +33,18 @@ struct ClaudeIntegrationSmoke {
                                         configDirectory: cacheHome.appendingPathComponent(".claude").path, isDefault: true)
             let owner = ClaudeAuthInfo(loggedIn: nil, email: "owner@example.test", accountID: "acct-owner")
             func writeCache(fetchedAt: Date) throws {
+                let fableEntry: [String: Any] = [
+                    "kind": "weekly_scoped", "group": "weekly", "percent": 41,
+                    "resets_at": "2026-11-26T15:59:59.505372+00:00",
+                    "scope": ["model": ["display_name": "Fable"]],
+                ]
                 try writeJSON(["oauthAccount": ["accountUuid": "acct-owner"],
                                "cachedUsageUtilization": [
                                    "fetchedAtMs": fetchedAt.timeIntervalSince1970 * 1000, "accountUuid": "acct-owner",
                                    "utilization": [
                                        "five_hour": ["utilization": 28, "resets_at": "2026-11-21T20:29:59.505352+00:00"],
                                        "seven_day": ["utilization": 23, "resets_at": "2026-11-26T15:59:59.505372+00:00"],
+                                       "limits": [fableEntry],
                                        "seven_day_opus": NSNull(), "cedar_ember": NSNull()]]],
                               cacheHome.appendingPathComponent(".claude.json"))
             }
@@ -49,6 +55,9 @@ struct ClaudeIntegrationSmoke {
                         "Claude Code cache should supply both windows")
             try require(fresh?.fiveHour?.resetsAt != nil && fresh?.sevenDay?.resetsAt != nil,
                         "Claude Code cache reset times should parse")
+            try require(fresh?.fable?.usedPercentage == 41
+                && abs((fresh?.fable?.resetsAt?.timeIntervalSince1970 ?? 0) - 1_795_708_799.505) < 0.001,
+                        "Claude Code cache reads the Fable weekly_scoped limits entry with its fractional reset")
             try require(fresh?.source == .oauthUsage && fresh?.isStale == false && fresh?.accountMatched == true,
                         "A fresh Claude Code cache should be current, matched usage")
             let stranger = ClaudeAuthInfo(loggedIn: nil, email: "other@example.test", accountID: "acct-other")
@@ -169,10 +178,25 @@ struct ClaudeIntegrationSmoke {
         try writeJSON(snapshot, nativeURL)
         try require(ClaudeUsageReader.read(profile: managed, auth: auth).snapshot == nil, "Boolean percentages rejected")
         let legacyURL = settingsURL.deletingLastPathComponent().appendingPathComponent("statusline-usage-cache.json")
-        try writeJSON(["five_hour": ["utilization": 60], "seven_day": ["utilization": 15]], legacyURL)
+        try writeJSON(["five_hour": ["utilization": 60], "seven_day": ["utilization": 15],
+                       "seven_day_overage_included": ["utilization": 44, "resets_at": 2_000_000_000]], legacyURL)
         let legacy = ClaudeUsageReader.read(profile: defaultProfile, auth: auth).snapshot
         try require(legacy?.source == .legacyStatusline && legacy?.isStale == true && legacy?.accountVerified == false,
                     "Legacy cache always labelled historical and identity unverified")
+        try require(legacy?.fable?.usedPercentage == 44
+            && legacy?.fable?.resetsAt == Date(timeIntervalSince1970: 2_000_000_000),
+                    "Legacy cache keeps the direct Fable fallback window")
+        let legacyFableEntry: [String: Any] = [
+            "kind": "weekly_scoped", "group": "weekly", "percent": 49,
+            "resets_at": 2_000_000_100,
+            "scope": ["model": ["display_name": "Fable"]],
+        ]
+        try writeJSON(["five_hour": ["utilization": 60], "seven_day": ["utilization": 15],
+                       "limits": [legacyFableEntry]], legacyURL)
+        let scopedLegacy = ClaudeUsageReader.read(profile: defaultProfile, auth: auth).snapshot
+        try require(scopedLegacy?.fable?.usedPercentage == 49
+            && scopedLegacy?.fable?.resetsAt == Date(timeIntervalSince1970: 2_000_000_100),
+                    "Legacy cache reads the Fable weekly_scoped limits entry")
 
         let launcher = try cli.makeTerminalScript(profile: managed, login: false, scriptsRoot: registry.root.appendingPathComponent("launchers"))
         let process = Process()

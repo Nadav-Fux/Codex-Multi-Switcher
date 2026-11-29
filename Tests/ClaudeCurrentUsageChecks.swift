@@ -31,10 +31,12 @@ enum ClaudeCurrentUsageChecks {
         let invalid: Bool
         let rejected: Bool
         let rateLimited: Bool
+        let usageOverride: [String: Any]?
         init(mismatch: Bool = false, fail: Bool = false, invalid: Bool = false, rejected: Bool = false,
-             rateLimited: Bool = false) {
+             rateLimited: Bool = false, usageOverride: [String: Any]? = nil) {
             self.mismatch = mismatch; self.fail = fail; self.invalid = invalid
             self.rejected = rejected; self.rateLimited = rateLimited
+            self.usageOverride = usageOverride
         }
         func get(path: String, accessToken: String) async throws -> Data {
             self.record()
@@ -53,7 +55,9 @@ enum ClaudeCurrentUsageChecks {
                 "seven_day": ["utilization": 43, "resets_at": "2027-01-03T12:00:00Z"],
                 "seven_day_overage_included": ["utilization": 57, "resets_at": "2027-01-04T12:00:00Z"],
                 "seven_day_sonnet": NSNull(), "unknown_secret": "fake-access-secret-never-cache"]
-            return try JSONSerialization.data(withJSONObject: self.invalid ? invalidUsage : validUsage)
+            if self.invalid { return try JSONSerialization.data(withJSONObject: invalidUsage) }
+            if let usageOverride = self.usageOverride { return try JSONSerialization.data(withJSONObject: usageOverride) }
+            return try JSONSerialization.data(withJSONObject: validUsage)
         }
         private func record() { self.lock.lock(); defer { self.lock.unlock() }; self.calls += 1 }
     }
@@ -158,6 +162,19 @@ enum ClaudeCurrentUsageChecks {
             "Prior observations import the Fable window")
         try check(imported?.modelWeekly?.usedPercentage == 48,
             "The model-weekly window falls back to seven_day_opus consistently")
+        let scopedHistoricalURL = root.appendingPathComponent("scoped-historical-helper-observation.json")
+        let scopedReset = Int(fixed.addingTimeInterval(86400).timeIntervalSince1970)
+        let scopedHistorical: [String: Any] = ["schemaVersion": 1, "profileID": profile.id,
+            "configDirectory": profile.configDirectory, "authIdentityDigest": "account-a",
+            "fetchedAt": fixed.timeIntervalSince1970, "usage": [
+                "seven_day": ["utilization": 32],
+                "seven_day_overage_included": ["utilization": 66],
+                "limits": [["kind": "weekly_scoped", "percent": 71, "resets_at": scopedReset]]]]
+        try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: scopedHistorical), to: scopedHistoricalURL)
+        let scopedImported = ClaudeQuotaRefreshPolicy.priorObservation(at: scopedHistoricalURL, profile: profile, identity: "account-a", now: fixed)
+        try check(scopedImported?.fable?.usedPercentage == 71
+            && scopedImported?.fable?.resetsAt == Date(timeIntervalSince1970: TimeInterval(scopedReset)),
+            "The prior-observation cache reader prefers a lone scoped weekly limits entry")
         try check(ClaudeQuotaRefreshPolicy.priorObservation(at: historicalURL, profile: profile, identity: "account-b", now: fixed) == nil,
             "A prior observation cannot be imported for another account")
         let corruptRoot = root.appendingPathComponent("corrupt-polling")
@@ -193,7 +210,8 @@ enum ClaudeCurrentUsageChecks {
         try check(permissions.intValue & 0o777 == 0o600, "Observation cache created privately")
         _ = try await current.fetch(profile: profile, authBefore: auth, authAfter: { auth }, now: fixed.addingTimeInterval(20))
         try check(transport.calls == 2 && loader.calls == 4, "Fresh cache verifies credential before/after CLI without repeated network reads")
-        try check(current.cached(profile: profile, auth: auth, now: fixed)?.fable?.usedPercentage == 57,
+        let cachedFable = current.cached(profile: profile, auth: auth, now: fixed)?.fable
+        try check(cachedFable?.usedPercentage == 57 && cachedFable?.resetsAt == observation.fable?.resetsAt,
                   "The cached observation round-trips the Fable window")
         try check(current.cached(profile: profile, auth: auth, now: fixed.addingTimeInterval(ClaudeCurrentUsageService.cacheFreshness + 1))?.isStale == true,
                   "Cache becomes historical after the configured freshness window")
@@ -212,6 +230,89 @@ enum ClaudeCurrentUsageChecks {
         } catch is ClaudeCurrentUsageError {}
         try check(current.cached(profile: profile, auth: auth, now: fixed.addingTimeInterval(30)) == nil,
                   "A rotated native token invalidates fresh cache despite unchanged CLI metadata")
+
+        let unixFableReset = Int(fixed.addingTimeInterval(86400).timeIntervalSince1970)
+        let primaryFableEntry: [String: Any] = [
+            "kind": "weekly_scoped", "group": "weekly", "percent": 64.5,
+            "resets_at": "2027-01-04T12:00:00.123456Z",
+            "scope": ["model": ["display_name": "Fable"]],
+        ]
+        let fableLimitsUsage: [String: Any] = [
+            "five_hour": ["utilization": 10],
+            "seven_day": ["utilization": 20],
+            "seven_day_overage_included": ["utilization": 57],
+            "limits": [primaryFableEntry],
+        ]
+        let fableLimitsService = service("oauth-fable-limits", FakeLoader(), FakeTransport(usageOverride: fableLimitsUsage))
+        let fableLimits = try await fableLimitsService.fetch(profile: profile, authBefore: auth, authAfter: { auth }, now: fixed)
+        try check(fableLimits.fable?.usedPercentage == 64.5,
+                  "A Fable weekly_scoped limits entry wins over the legacy fallback key")
+        try check(abs((fableLimits.fable?.resetsAt?.timeIntervalSince1970 ?? 0) - 1_799_064_000.123) < 0.001,
+                  "Fractional ISO limits reset times parse to the reported instant")
+        let scopedCacheText = String(decoding: try Data(contentsOf: root.appendingPathComponent("oauth-fable-limits/usage-observations/claude-default.json")), as: UTF8.self)
+        try check(scopedCacheText.contains("seven_day_overage_included") && !scopedCacheText.contains("display_name")
+            && !scopedCacheText.contains("weekly_scoped") && !scopedCacheText.contains("Fable"),
+                  "The private cache normalizes a limits Fable window without model names or scope data")
+        let cachedScopedFable = fableLimitsService.cached(profile: profile, auth: auth, now: fixed)?.fable
+        try check(cachedScopedFable?.usedPercentage == 64.5
+            && abs((cachedScopedFable?.resetsAt?.timeIntervalSince1970 ?? 0) - 1_799_064_000.123456) < 0.000001,
+                  "A limits-derived Fable observation round-trips through the private cache")
+
+        let otherScopedEntry: [String: Any] = [
+            "kind": "weekly_scoped", "group": "weekly", "percent": 11,
+            "scope": ["model": ["display_name": "Opus"]],
+        ]
+        let selectedFableEntry: [String: Any] = [
+            "kind": "weekly_scoped", "group": "weekly", "percent": 72,
+            "scope": ["model": ["display_name": "Claude Fable"]],
+        ]
+        let multipleUsage: [String: Any] = [
+            "five_hour": ["utilization": 10], "seven_day": ["utilization": 20],
+            "limits": [otherScopedEntry, selectedFableEntry],
+        ]
+        let multipleService = service("oauth-fable-among-scoped", FakeLoader(), FakeTransport(usageOverride: multipleUsage))
+        let multiple = try await multipleService.fetch(profile: profile, authBefore: auth, authAfter: { auth }, now: fixed)
+        try check(multiple.fable?.usedPercentage == 72,
+                  "A non-Fable scoped weekly entry never hides the Fable entry")
+
+        let singleScopedEntry: [String: Any] = [
+            "kind": "weekly_scoped", "group": "weekly", "percent": 33.25,
+            "resets_at": unixFableReset,
+            "scope": ["model": ["display_name": "Other"]],
+        ]
+        let singleUsage: [String: Any] = [
+            "five_hour": ["utilization": 10], "seven_day": ["utilization": 20],
+            "limits": [singleScopedEntry],
+        ]
+        let singleService = service("oauth-single-scoped", FakeLoader(), FakeTransport(usageOverride: singleUsage))
+        let single = try await singleService.fetch(profile: profile, authBefore: auth, authAfter: { auth }, now: fixed)
+        try check(single.fable?.usedPercentage == 33.25
+            && single.fable?.resetsAt == Date(timeIntervalSince1970: TimeInterval(unixFableReset)),
+                  "Exactly one scoped weekly entry is the Fable fallback and accepts unix-second resets")
+
+        let malformedPercentEntry: [String: Any] = ["kind": "weekly_scoped", "percent": "broken"]
+        let outOfRangeFableEntry: [String: Any] = [
+            "kind": "weekly_scoped", "percent": 101,
+            "scope": ["model": ["display_name": "Fable"]],
+        ]
+        let unrelatedKindEntry: [String: Any] = [
+            "kind": "other", "percent": 88,
+            "scope": ["model": ["display_name": "Fable"]],
+        ]
+        let laterValidFableEntry: [String: Any] = [
+            "kind": "weekly_scoped", "percent": 39,
+            "scope": ["model": ["display_name": "Fable"]],
+        ]
+        let malformedUsage: [String: Any] = [
+            "five_hour": ["utilization": 11], "seven_day": ["utilization": 21],
+            "limits": ["not-a-limit", malformedPercentEntry, outOfRangeFableEntry, unrelatedKindEntry,
+                       laterValidFableEntry] as [Any],
+        ]
+        let malformedService = service("oauth-malformed-limits", FakeLoader(), FakeTransport(usageOverride: malformedUsage))
+        let malformed = try await malformedService.fetch(profile: profile, authBefore: auth, authAfter: { auth }, now: fixed)
+        try check(malformed.fiveHour?.usedPercentage == 11 && malformed.sevenDay?.usedPercentage == 21
+            && malformed.fable?.usedPercentage == 39,
+                  "Malformed limits entries are ignored without invalidating the rest of the usage snapshot")
 
         for (name, attempted, after) in [
             ("server-account", service("server-account", FakeLoader(), FakeTransport(mismatch: true)), auth),

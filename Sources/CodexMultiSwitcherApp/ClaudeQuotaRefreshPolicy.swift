@@ -176,15 +176,11 @@ actor ClaudeQuotaRefreshPolicy {
               let fetchedAt = root["fetchedAt"] as? Double,
               let usage = root["usage"] as? [String: Any] else { return nil }
         func window(_ key: String) -> ClaudeUsageWindow? {
-            guard let value = usage[key] as? [String: Any], let number = value["utilization"] as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
-                  (0...100).contains(number.doubleValue) else { return nil }
-            let date = (value["resets_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
-            return ClaudeUsageWindow(usedPercentage: number.doubleValue, resetsAt: date)
+            ClaudeUsageWindowParsing.utilizationWindow(usage[key])
         }
         let snapshot = ClaudeUsageSnapshot(fiveHour: window("five_hour"), sevenDay: window("seven_day"),
             modelWeekly: window("seven_day_sonnet") ?? window("seven_day_opus"),
-            fable: window("seven_day_overage_included"),
+            fable: ClaudeUsageWindowParsing.weeklyScopedFableWindow(in: usage) ?? window("seven_day_overage_included"),
             observedAt: Date(timeIntervalSince1970: fetchedAt),
             source: .oauthUsage, isStale: true, accountVerified: true)
         return Self.valid(snapshot, now: now) ? snapshot : nil

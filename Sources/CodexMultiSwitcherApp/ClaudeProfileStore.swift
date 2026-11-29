@@ -479,7 +479,8 @@ enum ClaudeCodeUsageCache {
         return ClaudeUsageSnapshot(
             fiveHour: five, sevenDay: seven,
             modelWeekly: Self.window(utilization["seven_day_sonnet"]) ?? Self.window(utilization["seven_day_opus"]),
-            fable: Self.window(utilization["seven_day_overage_included"]),
+            fable: ClaudeUsageWindowParsing.weeklyScopedFableWindow(in: utilization)
+                ?? Self.window(utilization["seven_day_overage_included"]),
             observedAt: observedAt, source: .oauthUsage,
             isStale: age > Self.staleAfter, accountVerified: true,
             resets: ClaudeLimitReset.parse(utilization["cedar_ember"]))
@@ -492,22 +493,7 @@ enum ClaudeCodeUsageCache {
     }
 
     private static func window(_ value: Any?) -> ClaudeUsageWindow? {
-        guard let window = value as? [String: Any], let used = Self.number(window["utilization"]),
-              (0...100).contains(used) else { return nil }
-        return ClaudeUsageWindow(usedPercentage: used, resetsAt: Self.date(window["resets_at"]))
-    }
-
-    static func date(_ value: Any?) -> Date? {
-        guard var text = value as? String else { return nil }
-        // Claude Code writes microseconds; ISO8601DateFormatter accepts at most milliseconds.
-        if let dot = text.firstIndex(of: "."),
-           let end = text[dot...].firstIndex(where: { !$0.isNumber && $0 != "." }) {
-            let digits = text[text.index(after: dot)..<end]
-            if digits.count > 3 { text.replaceSubrange(text.index(dot, offsetBy: 4)..<end, with: "") }
-        }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        ClaudeUsageWindowParsing.utilizationWindow(value)
     }
 }
 
