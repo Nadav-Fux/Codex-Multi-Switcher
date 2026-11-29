@@ -54,9 +54,9 @@ For plans that report both windows, the larger menu bar numbers are labelled **5
 
 Quota periods are identified by their reported duration, not their position in
 the API response. Weekly-only plans show one weekly percentage with no five-hour row.
-An optional days/hours countdown shows time until the reported weekly quota reset
-(for example `95% w · 6d20h`); toggle it in **Settings → General**. This is a
-quota reset time, not a subscription billing date. Missing windows never mean 100% available.
+An optional days/hours countdown shows time until each reported quota window's reset
+(for example `5h 76% 2h10m` on a five-hour row); toggle it in **Settings → General**.
+This is a quota reset time, not a subscription billing date. Missing windows never mean 100% available.
 For the active desktop account, a matching, unexpired live sign-in can supply
 current usage through an isolated read-only query. The query receives a dummy
 refresh token and cannot update the live sign-in or saved credentials. A rejected

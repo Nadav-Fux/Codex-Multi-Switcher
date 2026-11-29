@@ -69,33 +69,46 @@ enum IconRenderer {
         image.isTemplate = false
         let primaryDescription = primaryValue.map { "5 hours \($0) percent \(primaryShowsUsed ? "used" : "remaining")" } ?? "5 hours unavailable"
         let secondaryDescription = secondaryValue.map { "week \($0) percent \(secondaryShowsUsed ? "used" : "remaining")" } ?? "week unavailable"
-        image.accessibilityDescription = "Codex quota: \(cached ? "cached observations, " : "")\(primaryDescription), \(secondaryDescription)"
+        let resetDescription = Self.resetAccessibility(weeklyResetAt)
+        image.accessibilityDescription = "Codex quota: \(cached ? "cached observations, " : "")\(primaryDescription), \(secondaryDescription)\(resetDescription)"
         return Self.withCodexIdentifier(image)
     }
 
     private static func renderWeeklyOnly(remainingPercent: Int?, showsUsed: Bool, cached: Bool,
                                          resetAt: Date?, showResetCountdown: Bool) -> NSImage {
+        let now = Date()
         let remaining = remainingPercent.map { min(100, max(0, $0)) }
         let value = remaining.map { showsUsed ? 100 - $0 : $0 }
         let color = cached ? Self.cachedQuotaColor : remaining.map(Self.color(for:)) ?? Self.cachedQuotaColor
         let number = NSAttributedString(string: value.map { "\($0)%" } ?? "—",
-            attributes: Self.quotaTextAttributes(font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold), color: color))
-        let detail = NSMutableAttributedString(string: "w",
-            attributes: Self.quotaTextAttributes(font: .monospacedDigitSystemFont(ofSize: 8, weight: .medium), color: color))
-        if showResetCountdown, let countdown = Self.weeklyCountdown(resetAt) {
-            detail.append(NSAttributedString(string: " · " + countdown,
-                attributes: Self.quotaTextAttributes(font: .monospacedDigitSystemFont(ofSize: 8, weight: .medium),
-                    color: NSColor(ResetCountdownColor.color(for: resetAt, isStale: cached)))))
-        }
-        let width = ceil(number.size().width + detail.size().width + 7)
+            attributes: Self.quotaTextAttributes(font: .monospacedDigitSystemFont(ofSize: 11, weight: .bold), color: color))
+        let label = NSAttributedString(string: "w",
+            attributes: Self.quotaTextAttributes(font: .systemFont(ofSize: 7, weight: .medium),
+                color: color.withAlphaComponent(0.82)))
+        let countdown = Self.menuBarResetCountdown(resetAt: resetAt, now: now, cached: cached,
+                                                   show: showResetCountdown)
+        let labelGap: CGFloat = 2
+        let topWidth = number.size().width + labelGap + label.size().width
+        let contentWidth = max(topWidth, countdown?.size().width ?? 0)
+        let width = ceil(contentWidth + 4)
         let image = NSImage(size: NSSize(width: width, height: Self.iconHeight), flipped: true) { _ in
-            number.draw(at: NSPoint(x: 2, y: (Self.iconHeight - number.size().height) / 2))
-            detail.draw(at: NSPoint(x: 5 + number.size().width, y: (Self.iconHeight - detail.size().height) / 2))
+            let numberSize = number.size()
+            let labelSize = label.size()
+            let numberY = countdown == nil ? (Self.iconHeight - numberSize.height) / 2 : 0.4
+            let numberX = 2 + (contentWidth - topWidth) / 2
+            number.draw(at: NSPoint(x: numberX, y: numberY))
+            label.draw(at: NSPoint(x: numberX + numberSize.width + labelGap,
+                y: numberY + numberSize.height - labelSize.height - 1.2))
+            if let countdown {
+                let countdownSize = countdown.size()
+                countdown.draw(at: NSPoint(x: 2 + (contentWidth - countdownSize.width) / 2,
+                    y: Self.iconHeight - countdownSize.height))
+            }
             return true
         }
         image.isTemplate = false
         let amount = value.map { "week \($0) percent \(showsUsed ? "used" : "remaining")" } ?? "week unavailable"
-        let resetDescription = showResetCountdown ? resetAt.map { ", resets \($0.formatted(date: .complete, time: .shortened))" } ?? "" : ""
+        let resetDescription = Self.resetAccessibility(resetAt, now: now)
         image.accessibilityDescription = "Codex quota: \(cached ? "cached observation, " : "")\(amount)\(resetDescription)"
         return image
     }
@@ -157,20 +170,27 @@ enum IconRenderer {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private static func weeklyCountdown(_ resetAt: Date?, now: Date = Date()) -> String? {
-        guard let resetAt else { return nil }
-        let seconds = resetAt.timeIntervalSince(now)
-        guard seconds.isFinite else { return nil }
-        if seconds <= 0 { return "reset due" }
-        if seconds > 365 * 86400 { return ">365d" }
-        let hours = Int(seconds) / 3600
-        if hours >= 24 { return "\(hours / 24)d\(hours % 24)h" }
-        return hours == 0 ? "<1h" : "\(hours)h"
-    }
-
     static func renderEmpty() -> NSImage {
         Self.loadIcon(named: Self.emptyIconName)
             ?? Self.renderFallbackEmpty()
+    }
+
+    static let resetCountdownFontSize: CGFloat = 8.5
+
+    static func menuBarResetCountdown(resetAt: Date?, now: Date = Date(), cached: Bool = false,
+                                      show: Bool = true) -> NSAttributedString? {
+        guard show, let resetAt, resetAt > now else { return nil }
+        let text = resetCountdown(from: resetAt, now: now)
+        guard !text.isEmpty else { return nil }
+        let baseColor = NSColor(Color.secondary)
+        return NSAttributedString(string: text, attributes: Self.quotaTextAttributes(
+            font: .monospacedDigitSystemFont(ofSize: Self.resetCountdownFontSize, weight: .medium),
+            color: baseColor.withAlphaComponent(0.88)))
+    }
+
+    static func resetAccessibility(_ resetAt: Date?, now: Date = Date()) -> String {
+        guard let resetAt, resetAt > now else { return "" }
+        return ", resets \(resetAt.formatted(date: .complete, time: .shortened))"
     }
 
     // Light colors keep small glyphs legible on dark and saturated menu backgrounds.

@@ -4,49 +4,112 @@ import CodexProfileCore
 /// A separate badge keeps Claude account selection independent of Codex.
 enum ClaudeIconRenderer {
     static func render(snapshot: ClaudeUsageSnapshot?, primaryShowsUsed: Bool,
-                       secondaryShowsUsed: Bool) -> NSImage {
-        let usable = snapshot.map { $0.accountVerified && Date().timeIntervalSince($0.observedAt) <= 86400 } ?? false
+                       secondaryShowsUsed: Bool, fableShowsUsed: Bool = false,
+                       showFable: Bool = true, showResetCountdown: Bool = true,
+                       now: Date = Date()) -> NSImage {
+        let usable = snapshot.map { $0.accountVerified && now.timeIntervalSince($0.observedAt) <= 86400 } ?? false
         let cached = snapshot?.isStale == true
-        let now = Date()
-        let windows = [usable ? snapshot?.fiveHour : nil, usable ? snapshot?.sevenDay : nil].map { window -> ClaudeUsageWindow? in
-            guard let window, window.usedPercentage.isFinite,
+        func current(_ window: ClaudeUsageWindow?) -> ClaudeUsageWindow? {
+            guard usable, let window, window.usedPercentage.isFinite,
                   window.resetsAt.map({ $0 > now }) ?? true else { return nil }
             return window
         }
-        if windows.allSatisfy({ $0 == nil }) { return Self.renderUnavailable() }
+        let windows = [current(snapshot?.fiveHour), current(snapshot?.sevenDay)]
+        let fableWindow = showFable ? current(snapshot?.fable) : nil
+        if windows.allSatisfy({ $0 == nil }) && fableWindow == nil { return Self.renderUnavailable() }
         let modes = [primaryShowsUsed, secondaryShowsUsed]
+        let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        let labelFont = NSFont.systemFont(ofSize: 7.5, weight: .medium)
         let rows = windows.enumerated().map { index, window -> NSAttributedString in
             let value = window.map { modes[index] ? $0.usedPercentage : $0.remainingPercentage }
             let display = value.map { (cached ? "~" : "") + String(format: "%02d%%", Int(min(100, max(0, $0)).rounded())) } ?? "—"
             let color = cached ? IconRenderer.cachedQuotaColor
                 : window.map { IconRenderer.color(for: Int($0.remainingPercentage.rounded())) } ?? IconRenderer.cachedQuotaColor
             return NSAttributedString(string: display, attributes: IconRenderer.quotaTextAttributes(
-                font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold), color: color))
+                font: numberFont, color: color))
         }
         let labels = ["5h", "w"].map { NSAttributedString(string: $0, attributes: IconRenderer.quotaTextAttributes(
-            font: NSFont.systemFont(ofSize: 8, weight: .medium), color: Self.providerColor)) }
-        let numberWidth = max(rows[0].size().width, rows[1].size().width)
-        let numberRight = 20 + numberWidth
-        let labelWidth = max(labels[0].size().width, labels[1].size().width)
-        let size = NSSize(width: ceil(numberRight + 3 + labelWidth + 2), height: 23)
+            font: labelFont, color: Self.providerColor)) }
+        let countdowns: [NSAttributedString?] = windows.map { window in
+            IconRenderer.menuBarResetCountdown(resetAt: window?.resetsAt, now: now,
+                cached: cached, show: showResetCountdown)
+        }
+        let labelNumberGap: CGFloat = 2
+        let countdownGap: CGFloat = 2
+        let baseLabelWidth = max(labels[0].size().width, labels[1].size().width)
+        let baseNumberWidth = max(rows[0].size().width, rows[1].size().width)
+        let baseCountdownWidth = countdowns.compactMap { $0?.size().width }.max() ?? 0
+        let baseColumnWidth = baseLabelWidth + labelNumberGap + baseNumberWidth
+            + (baseCountdownWidth > 0 ? countdownGap + baseCountdownWidth : 0)
+
+        var fableLabel: NSAttributedString?
+        var fableNumber: NSAttributedString?
+        var fableColumnWidth: CGFloat = 0
+        if let fableWindow {
+            let value = fableShowsUsed ? fableWindow.usedPercentage : fableWindow.remainingPercentage
+            let display = (cached ? "~" : "") + String(format: "%02d%%", Int(min(100, max(0, value)).rounded()))
+            let color = cached ? IconRenderer.cachedQuotaColor
+                : IconRenderer.color(for: Int(fableWindow.remainingPercentage.rounded()))
+            let label = NSAttributedString(string: "F", attributes: IconRenderer.quotaTextAttributes(
+                font: labelFont, color: Self.providerColor))
+            let number = NSAttributedString(string: display, attributes: IconRenderer.quotaTextAttributes(
+                font: numberFont, color: color))
+            fableLabel = label
+            fableNumber = number
+            fableColumnWidth = label.size().width + labelNumberGap + number.size().width
+        }
+
+        let columnGap: CGFloat = 5
+        let hasFableColumn = fableNumber != nil
+        let width = ceil(20 + baseColumnWidth + 2
+            + (hasFableColumn ? columnGap + fableColumnWidth : 0))
+        let size = NSSize(width: width, height: 23)
         let image = NSImage(size: size, flipped: true) { _ in
             Self.drawIdentifier()
+            let rowHeight: CGFloat = 11.5
+            let baseX: CGFloat = 20
+            let numberX = baseX + baseLabelWidth + labelNumberGap
+            let countdownX = numberX + baseNumberWidth + countdownGap
             for index in 0..<2 {
-                let y = CGFloat(index) * 11.5
-                rows[index].draw(at: NSPoint(x: numberRight - rows[index].size().width,
-                                             y: y + (11.5 - rows[index].size().height) / 2))
-                labels[index].draw(at: NSPoint(x: numberRight + 3,
-                                               y: y + (11.5 - labels[index].size().height) / 2))
+                let y = CGFloat(index) * rowHeight
+                labels[index].draw(at: NSPoint(x: baseX,
+                    y: y + (rowHeight - labels[index].size().height) / 2))
+                rows[index].draw(at: NSPoint(x: numberX + baseNumberWidth - rows[index].size().width,
+                    y: y + (rowHeight - rows[index].size().height) / 2))
+                if let countdown = countdowns[index] {
+                    countdown.draw(at: NSPoint(x: countdownX,
+                        y: y + (rowHeight - countdown.size().height) / 2))
+                }
+            }
+            if let fableLabel, let fableNumber {
+                let fableX = baseX + baseColumnWidth + columnGap
+                let fableNumberX = fableX + fableLabel.size().width + labelNumberGap
+                fableLabel.draw(at: NSPoint(x: fableX,
+                    y: (rowHeight - fableLabel.size().height) / 2))
+                fableNumber.draw(at: NSPoint(x: fableNumberX,
+                    y: (rowHeight - fableNumber.size().height) / 2))
             }
             return true
         }
         image.isTemplate = false
-        image.accessibilityDescription = (cached ? "Claude Code cached quota: " : "Claude Code quota: ") + windows.enumerated().map { index, window in
+        var parts: [String] = []
+        for (index, window) in windows.enumerated() {
             let period = index == 0 ? "5 hours" : "week"
-            guard let window else { return "\(period) unavailable" }
+            guard let window else {
+                parts.append("\(period) unavailable")
+                continue
+            }
             let amount = modes[index] ? window.usedPercentage : window.remainingPercentage
-            return "\(period) \(Int(amount.rounded())) percent \(modes[index] ? "used" : "remaining")"
-        }.joined(separator: ", ")
+            let reset = IconRenderer.resetAccessibility(window.resetsAt, now: now)
+            parts.append("\(period) \(Int(amount.rounded())) percent \(modes[index] ? "used" : "remaining")\(reset)")
+        }
+        if let fableWindow {
+            let amount = fableShowsUsed ? fableWindow.usedPercentage : fableWindow.remainingPercentage
+            let reset = IconRenderer.resetAccessibility(fableWindow.resetsAt, now: now)
+            parts.append("Fable week \(Int(amount.rounded())) percent \(fableShowsUsed ? "used" : "remaining")\(reset)")
+        }
+        image.accessibilityDescription = (cached ? "Claude Code cached quota: " : "Claude Code quota: ")
+            + parts.joined(separator: ", ")
         return image
     }
 

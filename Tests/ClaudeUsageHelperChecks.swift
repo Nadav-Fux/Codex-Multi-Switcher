@@ -41,6 +41,7 @@ enum ClaudeUsageHelperChecks {
         do { _ = try client.read(identity: "fixture"); throw ClaudeCurrentUsageChecks.Failure(message: "Denied read must fail") }
         catch ClaudeCurrentUsageError.credentialInteractionRequired {}
         let snapshot = ClaudeUsageSnapshot(fiveHour: ClaudeUsageWindow(usedPercentage: 21), sevenDay: nil,
+            fable: ClaudeUsageWindow(usedPercentage: 39, resetsAt: Date(timeIntervalSince1970: 2_000_000_000)),
             observedAt: Date(), source: .oauthUsage, isStale: false, accountVerified: true)
         try JSONEncoder().encode(ClaudeUsageHelperResponse(identity: "fixture", snapshot: snapshot)).write(to: readResponse)
         let secondClient = ClaudeUsageHelperClient(executable: executable, manifest: manifest, preferences: preferences)
@@ -50,9 +51,13 @@ enum ClaudeUsageHelperChecks {
         try client.authorize()
         let actual = try client.read(identity: "fixture")
         try check(actual.fiveHour?.usedPercentage == 21, "Helper quota decoded")
+        try check(actual.fable?.usedPercentage == 39 && actual.fable?.resetsAt == Date(timeIntervalSince1970: 2_000_000_000),
+                  "Helper response preserves the normalized Fable window")
         try check(try String(contentsOf: calls, encoding: .utf8) == "read\nauthorize\nverify\nread\n", "Connect requires separate authorization and silent verification processes")
         try check(client.cached(identity: "other", now: Date()) == nil, "Cache cannot cross accounts")
-        try check(client.cached(identity: "fixture", now: Date())?.isStale == true, "Failure fallback is explicitly historical")
+        let helperCached = client.cached(identity: "fixture", now: Date())
+        try check(helperCached?.isStale == true && helperCached?.fable?.usedPercentage == 39,
+                  "Failure fallback is explicitly historical and round-trips Fable")
         // Renewal-unavailable is transient: the next poll retries without Connect.
         try JSONEncoder().encode(ClaudeUsageHelperResponse(error: .credentialRenewalUnavailable)).write(to: readResponse)
         do { _ = try client.read(identity: "fixture"); throw ClaudeCurrentUsageChecks.Failure(message: "Renewal-unavailable read must fail") }

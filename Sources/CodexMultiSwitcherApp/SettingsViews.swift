@@ -630,7 +630,7 @@ struct GeneralTab: View {
     @AppStorage("showInDock") private var showInDock = true
     @AppStorage(ProviderVisibility.key) private var menuBarProviders = ""
     @AppStorage("showClaudeInMenuBar") private var legacyShowClaude = true
-    @AppStorage("showWeeklyResetCountdown") private var showWeeklyResetCountdown = true
+    @AppStorage(MenuBarDisplayPreferences.weeklyResetCountdownKey) private var showWeeklyResetCountdown = true
     let store: ProfileStore
     @ObservedObject var refreshPreferences: RefreshPreferences
     let actions: SettingsActions
@@ -694,7 +694,7 @@ struct GeneralTab: View {
                         .font(.system(size: 11))
                         .foregroundStyle(self.lastRenewalRunIsHealthy ? Color.secondary : Palette.warning)
                 }
-                Text("Renewal refreshes credentials before they're 3 days old. A Mac that stays powered off long enough to miss that window can come back needing a manual sign-in, and nothing local prevents that.")
+                Text("Renewal refreshes credentials before they're 3 days old. Hiding Codex turns off this daily renewal. A Mac that stays powered off long enough to miss that window can come back needing a manual sign-in, and nothing local prevents that.")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -737,9 +737,9 @@ struct GeneralTab: View {
                     .onChange(of: self.refreshPreferences.refreshWhenMenuOpens) { _, _ in
                         self.actions.refreshScheduleChanged()
                     }
-                Toggle("Show time until weekly reset", isOn: self.$showWeeklyResetCountdown)
+                Toggle("Show reset countdowns in the menu bar", isOn: self.$showWeeklyResetCountdown)
                     .font(.system(size: 12))
-                    .help("Show days and hours next to the weekly quota when the plan reports only a weekly window.")
+                    .help("Show a small countdown with each quota window in the menu bar. Exact reset times remain in tooltips and accessibility descriptions.")
 
                 if self.refreshPreferences.interval == .manual {
                     Text("Automatic refresh for other accounts is off. Refresh them from the menu or press Command-R.")
@@ -840,6 +840,12 @@ struct GeneralTab: View {
             self.refreshRenewalAgentState()
             self.refreshLastRenewalRun()
             self.canUndoLegacyImport = self.store.canUndoLatestLegacyProfileImport
+        }
+        .onChange(of: self.menuBarProviders) { _, _ in
+            self.refreshRenewalAgentState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .renewalAgentRegistrationDidChange)) { _ in
+            self.refreshRenewalAgentState()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             self.refreshLaunchAtLoginState()

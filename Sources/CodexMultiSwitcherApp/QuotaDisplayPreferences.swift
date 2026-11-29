@@ -12,6 +12,21 @@ enum QuotaDisplayPreferences {
     }
 }
 
+enum MenuBarDisplayPreferences {
+    static let weeklyResetCountdownKey = "showWeeklyResetCountdown"
+    static let claudeFableKey = "showClaudeFableInMenuBar"
+
+    static func showsWeeklyResetCountdown(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: self.weeklyResetCountdownKey) == nil
+            || defaults.bool(forKey: self.weeklyResetCountdownKey)
+    }
+
+    static func showsClaudeFableInMenuBar(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: self.claudeFableKey) == nil
+            || defaults.bool(forKey: self.claudeFableKey)
+    }
+}
+
 struct QuotaDisplayControlsView: View {
     var showsPrimary = true
     @AppStorage(QuotaDisplayPreferences.primaryKey) private var primaryShowsUsed = false
@@ -75,6 +90,10 @@ enum ProviderVisibility {
         }
         let old = MenuBarProviders.selection(in: defaults)
         return [.codex, .claude].filter { $0 == .codex ? old.showsCodex : old.showsClaude }
+    }
+
+    static func isVisible(_ provider: ProviderID, in defaults: UserDefaults = .standard) -> Bool {
+        self.selection(in: defaults).contains(provider)
     }
 
     static func set(_ provider: ProviderID, visible: Bool, in defaults: UserDefaults = .standard) {

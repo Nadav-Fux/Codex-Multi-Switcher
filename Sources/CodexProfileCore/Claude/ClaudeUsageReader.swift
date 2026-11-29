@@ -27,7 +27,7 @@ public enum ClaudeUsageReader {
             guard let payload = self.json(at: native), payload["schemaVersion"] as? Int == 1,
                   payload["profileID"] as? String == profile.id,
                   payload["configDirectory"] as? String == directory.path,
-                  let fetchedAt = self.date(payload["fetchedAt"]),
+                  let fetchedAt = ClaudeUsageWindowParsing.date(payload["fetchedAt"]),
                   fetchedAt.timeIntervalSince(now) <= 60 else {
                 return ClaudeUsageReadResult(warning: "The native Claude usage snapshot is invalid or belongs to another profile.")
             }
@@ -46,6 +46,7 @@ public enum ClaudeUsageReader {
             return ClaudeUsageReadResult(snapshot: ClaudeUsageSnapshot(
                 fiveHour: five, sevenDay: seven,
                 modelWeekly: self.window(payload["modelWeekly"], native: true),
+                fable: self.window(payload["fable"], native: true),
                 observedAt: fetchedAt, source: .nativeBridge,
                 isStale: now.timeIntervalSince(fetchedAt) > Self.staleAfter,
                 accountVerified: verified))
@@ -62,7 +63,12 @@ public enum ClaudeUsageReader {
         let seven = self.window(usage["seven_day"], native: false)
         guard five != nil || seven != nil else { return ClaudeUsageReadResult() }
         return ClaudeUsageReadResult(snapshot: ClaudeUsageSnapshot(
-            fiveHour: five, sevenDay: seven, observedAt: modified,
+            fiveHour: five, sevenDay: seven,
+            modelWeekly: self.window(usage["seven_day_sonnet"], native: false)
+                ?? self.window(usage["seven_day_opus"], native: false),
+            fable: ClaudeUsageWindowParsing.weeklyScopedFableWindow(in: usage)
+                ?? self.window(usage["seven_day_overage_included"], native: false),
+            observedAt: modified,
             source: .legacyStatusline, isStale: true, accountVerified: false))
     }
 
@@ -75,20 +81,6 @@ public enum ClaudeUsageReader {
     }
 
     private static func window(_ value: Any?, native: Bool) -> ClaudeUsageWindow? {
-        guard let window = value as? [String: Any],
-              let percentage = window[native ? "usedPercent" : "utilization"] as? NSNumber,
-              CFGetTypeID(percentage) != CFBooleanGetTypeID(),
-              percentage.doubleValue.isFinite, (0...100).contains(percentage.doubleValue) else { return nil }
-        return ClaudeUsageWindow(usedPercentage: percentage.doubleValue,
-                                 resetsAt: self.date(window[native ? "resetAt" : "resets_at"]))
-    }
-
-    private static func date(_ value: Any?) -> Date? {
-        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-           number.doubleValue.isFinite { return Date(timeIntervalSince1970: number.doubleValue) }
-        guard let string = value as? String else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: string) ?? ISO8601DateFormatter().date(from: string)
+        native ? ClaudeUsageWindowParsing.nativeWindow(value) : ClaudeUsageWindowParsing.utilizationWindow(value)
     }
 }
