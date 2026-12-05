@@ -13,7 +13,8 @@ struct AntigravityIDEQuotaReader: Sendable {
 
     /// Exact installed language-server binaries that serve the Models & Usage
     /// panel. The standalone Antigravity app (Nov 2026) ships its own server at
-    /// a different path; the older IDE bundle keeps the extension path.
+    /// a different path. The extension path only exists in older IDE builds;
+    /// current IDE releases moved their server and dropped it harmlessly.
     static let executables: Set<String> = [
         "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
         "/Applications/Antigravity IDE.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm",
@@ -61,17 +62,15 @@ struct AntigravityIDEQuotaReader: Sendable {
             guard let entries = group["buckets"] as? [[String: Any]] else { throw AntigravityUsageError.invalidResponse }
             for entry in entries {
                 guard let id = entry["bucketId"] as? String else { throw AntigravityUsageError.invalidResponse }
-                let family: ProviderUsageBucketGroup
-                let title: String
-                switch id {
-                case "gemini-weekly": family = .gemini; title = "Weekly"
-                case "gemini-5h": family = .gemini; title = "5 hour"
-                case "3p-weekly": family = .other; title = "Weekly"
-                case "3p-5h": family = .other; title = "5 hour"
-                default: continue
+                guard let classification = Self.classification(of: id) else {
+                    AntigravityBucketLog.unknown(id)
+                    continue
                 }
-                guard seen.insert(id).inserted,
-                      let fraction = entry["remainingFraction"] as? NSNumber,
+                let familyGroup = classification.group
+                let title = classification.window == "weekly" ? "Weekly" : "5 hour"
+                // A newer server may rename the id; each family/window is still read once.
+                guard seen.insert((familyGroup == .gemini ? "gemini" : "other") + ":" + classification.window).inserted else { continue }
+                guard let fraction = entry["remainingFraction"] as? NSNumber,
                       CFGetTypeID(fraction) != CFBooleanGetTypeID(), fraction.doubleValue.isFinite,
                       (0...1).contains(fraction.doubleValue) else { throw AntigravityUsageError.invalidResponse }
                 // An unused (full) window carries no resetTime. Any other window must have one.
@@ -84,7 +83,7 @@ struct AntigravityIDEQuotaReader: Sendable {
                     date = nil
                 }
                 buckets.append(ProviderUsageBucket(id: id, title: title,
-                    remainingFraction: fraction.doubleValue, resetAt: date, group: family))
+                    remainingFraction: fraction.doubleValue, resetAt: date, group: familyGroup))
             }
         }
         guard !buckets.isEmpty else { throw AntigravityUsageError.noQuotaData }
@@ -92,6 +91,23 @@ struct AntigravityIDEQuotaReader: Sendable {
             account: ProviderAccount(displayName: "Current Antigravity IDE account", email: account),
             buckets: buckets, observedAt: Date(),
             source: "Antigravity IDE quota · verified active IDE account", accountVerified: true)
+    }
+
+    private static func classification(of id: String) -> (group: ProviderUsageBucketGroup, window: String)? {
+        switch id {
+        case "gemini-weekly": return (.gemini, "weekly")
+        case "gemini-5h": return (.gemini, "5h")
+        case "3p-weekly": return (.other, "weekly")
+        case "3p-5h": return (.other, "5h")
+        default:
+            if id.range(of: #"^gemini[-_].*(5h)$"#, options: .regularExpression) != nil {
+                return (.gemini, "5h")
+            }
+            if id.range(of: #"^gemini[-_].*weekly$"#, options: .regularExpression) != nil {
+                return (.gemini, "weekly")
+            }
+            return nil
+        }
     }
 
     private static func date(_ value: String) -> Date? {
@@ -105,10 +121,18 @@ struct AntigravityIDEQuotaReader: Sendable {
     private static func discover() throws -> [Endpoint] {
         let rows = try command("/bin/ps", ["-axo", "pid=,uid=,comm="])
         var endpoints: [Endpoint] = []
+        var sawUnsupportedServer = false
         for row in rows.split(separator: "\n") {
             let fields = row.trimmingCharacters(in: .whitespaces).split(maxSplits: 2, whereSeparator: \.isWhitespace)
-            guard fields.count == 3, fields[1] == String(getuid()), self.executables.contains(String(fields[2])),
-                  let pid = Int32(fields[0]), let token = try? self.csrf(pid: pid) else { continue }
+            guard fields.count == 3, fields[1] == String(getuid()),
+                  self.executables.contains(String(fields[2])),
+                  let pid = Int32(fields[0]) else { continue }
+            let token: String
+            do { token = try self.csrf(pid: pid) }
+            catch AntigravityUsageError.ideServerAuthUnsupported {
+                sawUnsupportedServer = true
+                continue
+            } catch { continue }
             let listeners = try command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"])
             for line in listeners.split(separator: "\n") {
                 // Only listeners owned by this exact installed IDE server and bound
@@ -120,9 +144,14 @@ struct AntigravityIDEQuotaReader: Sendable {
                 if endpoints.count == 16 { return endpoints }
             }
         }
+        // The IDE is running, but its current server keeps the token on stdin.
+        // Say so instead of pretending the IDE is closed.
+        if endpoints.isEmpty, sawUnsupportedServer { throw AntigravityUsageError.ideServerAuthUnsupported }
         return endpoints
     }
 
+    /// Reads only the `--csrf_token` flag name and its value. No other argument is
+    /// kept or logged; current IDE servers no longer accept a token this way.
     private static func csrf(pid: Int32) throws -> String {
         let comm = try command("/bin/ps", ["-p", String(pid), "-o", "uid=,comm="])
         let owner = comm.trimmingCharacters(in: .whitespacesAndNewlines).split(maxSplits: 1, whereSeparator: \.isWhitespace)
@@ -132,7 +161,8 @@ struct AntigravityIDEQuotaReader: Sendable {
         let args = try command("/bin/ps", ["-p", String(pid), "-o", "args="])
         let words = args.split(whereSeparator: \.isWhitespace)
         guard let index = words.firstIndex(of: "--csrf_token"), index + 1 < words.count else {
-            throw AntigravityUsageError.accountUnavailable
+            Self.logUnsupportedServerOnce()
+            throw AntigravityUsageError.ideServerAuthUnsupported
         }
         let token = String(words[index + 1])
         guard (16...256).contains(token.utf8.count),
@@ -140,6 +170,18 @@ struct AntigravityIDEQuotaReader: Sendable {
             throw AntigravityUsageError.accountUnavailable
         }
         return token
+    }
+
+    private static let unsupportedServerLogLock = NSLock()
+    private static var loggedUnsupportedServer = false
+
+    private static func logUnsupportedServerOnce() {
+        self.unsupportedServerLogLock.lock()
+        let shouldLog = !self.loggedUnsupportedServer
+        self.loggedUnsupportedServer = true
+        self.unsupportedServerLogLock.unlock()
+        guard shouldLog else { return }
+        CoreLogger.info("Antigravity IDE server no longer exposes a connection token to other apps", metadata: [:])
     }
 
     private static func command(_ executable: String, _ args: [String]) throws -> String {

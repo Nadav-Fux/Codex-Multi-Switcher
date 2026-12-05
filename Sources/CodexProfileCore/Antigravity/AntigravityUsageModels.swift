@@ -78,6 +78,7 @@ public enum AntigravityUsageError: LocalizedError, Equatable {
     case accountUnavailable
     case accountChanged
     case unsupportedCLIVersion
+    case ideServerAuthUnsupported
     case timedOut
     case commandFailed
     case invalidResponse
@@ -93,6 +94,8 @@ public enum AntigravityUsageError: LocalizedError, Equatable {
             return "The Antigravity CLI sign-in changed during quota refresh. Try again."
         case .unsupportedCLIVersion:
             return "This Antigravity CLI version cannot safely provide quotas without starting an agent turn. Update `agy`, then refresh."
+        case .ideServerAuthUnsupported:
+            return "Antigravity's latest version no longer exposes Gemini quota to other apps. Showing Claude + GPT quota only."
         case .timedOut:
             return "Antigravity quota refresh timed out. Try again in a few minutes."
         case .commandFailed:
@@ -102,5 +105,23 @@ public enum AntigravityUsageError: LocalizedError, Equatable {
         case .noQuotaData:
             return "Antigravity did not return any model quota buckets for this sign-in."
         }
+    }
+}
+
+/// Records quota bucket ids the app does not recognize yet. Bucket ids are not
+/// secrets, but they can be long, so only a bounded copy is logged and each id is
+/// reported once per app run.
+public enum AntigravityBucketLog {
+    private static let lock = NSLock()
+    private static var logged: Set<String> = []
+
+    public static func unknown(_ id: String) {
+        let safe = String(id.prefix(128)).filter { !$0.isNewline && !$0.isWhitespace }
+        guard !safe.isEmpty else { return }
+        self.lock.lock()
+        let inserted = self.logged.insert(safe).inserted
+        self.lock.unlock()
+        guard inserted else { return }
+        CoreLogger.info("Antigravity quota reported an unrecognized bucket id", metadata: ["bucketId": safe])
     }
 }

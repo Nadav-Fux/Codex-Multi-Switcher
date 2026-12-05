@@ -258,6 +258,7 @@ struct ClaudeIntegrationSmoke {
 
         try ClaudeUsageHelperChecks.run(root: root)
         try await ClaudeCurrentUsageChecks.run(root: root, home: dedicatedHome, environment: environment, bridge: bridge)
+        try await ClaudeCurrentUsageChecks.runSignInRecovery(root: root, bridge: bridge)
         let retryTransport = ClaudeCurrentUsageChecks.FakeTransport(fail: true)
         let store = ClaudeProfileStore(environment: environment, bridgeURL: bridge,
             currentUsageService: ClaudeCurrentUsageService(root: root.appendingPathComponent("queued-refresh"),

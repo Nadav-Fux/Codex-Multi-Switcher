@@ -52,6 +52,26 @@ struct AppFeatureSmoke {
             source: "fixture", accountVerified: true)
         try Self.require(ProviderQuotaPresentation.message(partnerOnly, provider: .antigravity).contains("Gemini quota is not reported"),
             "An incomplete fallback cannot imply Gemini has 100 percent remaining")
+        try Self.require(ProviderQuotaPresentation.message(partnerOnly, provider: .antigravity).contains("Open Antigravity IDE"),
+            "A closed IDE is the only case that asks the user to open it")
+        // Current IDE servers keep the connection token on stdin. That is not a
+        // closed IDE, so the message must explain the version change instead.
+        let unsupportedIDE = ProviderUsageSnapshot(provider: .antigravity,
+            buckets: partnerOnly.buckets, observedAt: Date(),
+            source: "fixture", accountVerified: true, ideServerAuthUnsupported: true)
+        let unsupportedMessage = ProviderQuotaPresentation.message(unsupportedIDE, provider: .antigravity)
+        try Self.require(unsupportedMessage.contains("no longer exposes Gemini quota to other apps")
+            && unsupportedMessage.contains("Showing Claude + GPT quota only")
+            && !unsupportedMessage.contains("Open Antigravity IDE"),
+            "A running IDE with the new server layout is not reported as closed")
+        // A renamed Gemini id is still the same family/window. Each family/window
+        // is accepted once even if the server lists both the old and new ids.
+        let renamedIDEQuota = Data(#"{"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.9904,"resetTime":"2027-01-01T12:00:00Z"},{"bucketId":"gemini-pro-5h","remainingFraction":0.5,"resetTime":"2027-01-01T12:00:00Z"},{"bucketId":"gemini_pro-weekly","remainingFraction":0.9226,"resetTime":"2027-01-02T12:00:00Z"},{"bucketId":"3p-weekly","remainingFraction":1},{"bucketId":"antigravity-experimental","remainingFraction":0.5}]}]}}"#.utf8)
+        let renamedIDE = try AntigravityIDEQuotaReader.snapshot(quota: renamedIDEQuota, before: ideAccount, after: ideAccount)
+        try Self.require(renamedIDE.buckets.filter { $0.group == .gemini }.map(\.title).sorted() == ["5 hour", "Weekly"]
+            && renamedIDE.buckets.filter { $0.group == .gemini && $0.title == "5 hour" }.count == 1
+            && renamedIDE.buckets.filter { $0.group == .other }.count == 1,
+            "Renamed Gemini ids are mapped once per family/window and unknown ids are ignored")
         try Self.require(IconRenderer.render(primaryRemainingPercent: 74, secondaryRemainingPercent: 4).size.height == 23,
             "Menu bar digits enlarged without unbounded height")
         let mixed = IconRenderer.render(primaryRemainingPercent: 74, secondaryRemainingPercent: 4,

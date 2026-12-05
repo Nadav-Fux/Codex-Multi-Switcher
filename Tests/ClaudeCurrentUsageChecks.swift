@@ -1,4 +1,5 @@
 import CodexProfileCore
+import CryptoKit
 import Foundation
 
 enum ClaudeCurrentUsageChecks {
@@ -470,5 +471,146 @@ enum ClaudeCurrentUsageChecks {
         try check(unsignedStore.connectionState(unsignedProfile) == .needsSignIn,
             "A default profile without account metadata offers Sign In, not Connected")
         print("Claude current usage checks passed (fake credentials/HTTPS, identity races, private cache, backoff, isolation, store priority).")
+    }
+
+    /// Exercises the live `claude auth status` recovery with fake executables only:
+    /// a signed-out answer, the post-sign-in Connect poll, and unknown answers.
+    @MainActor
+    static func runSignInRecovery(root: URL, bridge: URL) async throws {
+        let fm = FileManager.default
+        let home = root.appendingPathComponent("signin-home")
+        let switcher = root.appendingPathComponent("signin-switcher")
+        let bin = root.appendingPathComponent("signin-bin")
+        for directory in [home, switcher, bin] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: ["oauthAccount": [
+            "emailAddress": "signin@example.test", "accountUuid": "acct-signin",
+        ]]), to: home.appendingPathComponent(".claude.json"))
+        let claude = bin.appendingPathComponent("claude")
+        func writeClaude(_ script: String) throws {
+            try AtomicFileWriter.write(Data(script.utf8), to: claude)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: claude.path)
+        }
+        func authStatusScript(_ status: String) -> String {
+            """
+            #!/bin/sh
+            if [ "$1" = "-p" ]; then
+              printf '%s' '{"usage":{},"is_error":false,"num_turns":0}'; exit 0
+            fi
+            printf '%s' \(ClaudeCLIService.shellQuote(status)); exit 0
+            """
+        }
+        var preferenceSuites: [String] = []
+        defer { preferenceSuites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) } }
+        func makeHelper(_ name: String) throws -> (ClaudeUsageHelperClient, URL) {
+            let directory = root.appendingPathComponent("signin-helper-\(name)")
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let executable = directory.appendingPathComponent("fixture-helper")
+            let manifest = directory.appendingPathComponent("manifest.json")
+            let calls = directory.appendingPathComponent("calls")
+            let read = directory.appendingPathComponent("read.json")
+            let ok = directory.appendingPathComponent("ok.json")
+            let script = """
+            #!/bin/sh
+            echo "$1" >> \(ClaudeCLIService.shellQuote(calls.path))
+            case "$1" in
+              read) cat \(ClaudeCLIService.shellQuote(read.path));;
+              authorize|verify) cat \(ClaudeCLIService.shellQuote(ok.path));;
+              *) exit 1;;
+            esac
+            """
+            try AtomicFileWriter.write(Data(script.utf8), to: executable)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            let hash = SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined()
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "sha256": hash]),
+                                       to: manifest)
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: ["schemaVersion": 1,
+                "error": ClaudeCurrentUsageError.credentialUnavailable.rawValue]), to: read)
+            try AtomicFileWriter.write(JSONSerialization.data(withJSONObject: ["schemaVersion": 1]), to: ok)
+            let suite = "claude-signin-helper-" + UUID().uuidString
+            preferenceSuites.append(suite)
+            let preferences = UserDefaults(suiteName: suite)!
+            return (ClaudeUsageHelperClient(executable: executable, manifest: manifest, preferences: preferences), calls)
+        }
+        func makeStore(_ name: String, helper: ClaudeUsageHelperClient) -> ClaudeProfileStore {
+            let environment = ["HOME": home.path, "CLAUDE_PROFILE_USER_HOME": home.path,
+                               "CODEX_PROFILE_HOME": switcher.path, "CODEX_PROFILE_TEST_HOME": switcher.path,
+                               "PATH": bin.path + ":/usr/bin:/bin"]
+            let service = ClaudeCurrentUsageService(root: root.appendingPathComponent("signin-service-\(name)"),
+                nativeHome: home, credentialLoader: FakeLoader(), transport: FakeTransport(), helper: helper)
+            let store = ClaudeProfileStore(environment: environment, bridgeURL: bridge, currentUsageService: service,
+                quotaRefreshPolicy: ClaudeQuotaRefreshPolicy(root: root.appendingPathComponent("signin-policy-\(name)")))
+            store.signInCheckInterval = 0.1
+            store.signInCheckTimeout = 2
+            store.signInPollInterval = 0.1
+            store.signInPollTimeout = 3
+            return store
+        }
+        func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return condition()
+        }
+
+        try writeClaude(authStatusScript(#"{"loggedIn":false}"#))
+        let (signedOutHelper, signedOutCalls) = try makeHelper("signed-out")
+        let signedOutStore = makeStore("signed-out", helper: signedOutHelper)
+        guard let signedOutProfile = signedOutStore.profiles.first(where: { $0.isDefault }) else {
+            throw Failure(message: "Default sign-in profile missing")
+        }
+        signedOutStore.refresh(force: true)
+        let finished = await waitUntil(10) { !signedOutStore.isRefreshing && signedOutStore.statuses[signedOutProfile.id]?.busy == false }
+        try check(finished, "The signed-out refresh completes")
+        try check(signedOutStore.connectionState(signedOutProfile) == .needsSignIn,
+                  "A live {\"loggedIn\":false} answer puts the profile in needsSignIn")
+
+        // The same store now sees a completed sign-in. The poll must run Connect.
+        try writeClaude(authStatusScript(#"{"loggedIn":true}"#))
+        signedOutStore.beginSignInPoll(id: signedOutProfile.id)
+        let connected = await waitUntil(5) {
+            (try? String(contentsOf: signedOutCalls, encoding: .utf8))?.contains("authorize") == true
+        }
+        try check(connected, "The sign-in poll runs the Connect authorization")
+        let settled = await waitUntil(5) { !signedOutStore.isRefreshing && !signedOutStore.isAuthorizingCredential }
+        try check(settled && signedOutStore.connectionState(signedOutProfile) == .needsApproval,
+                  "A signed-in account whose read still fails keeps the Connect path")
+
+        // Garbage output is unknown, not a sign-out.
+        try writeClaude(authStatusScript("not-json"))
+        let (garbageHelper, _) = try makeHelper("garbage")
+        let garbageStore = makeStore("garbage", helper: garbageHelper)
+        guard let garbageProfile = garbageStore.profiles.first(where: { $0.isDefault }) else {
+            throw Failure(message: "Default garbage profile missing")
+        }
+        garbageStore.refresh(force: true)
+        let garbageFinished = await waitUntil(10) { !garbageStore.isRefreshing && garbageStore.statuses[garbageProfile.id]?.busy == false }
+        try check(garbageFinished && garbageStore.connectionState(garbageProfile) == .needsApproval,
+                  "Garbage auth output is unknown and keeps needsApproval")
+
+        // A hung CLI is bounded by the 6-second check timeout.
+        try writeClaude("""
+        #!/bin/sh
+        if [ "$1" = "-p" ]; then
+          printf '%s' '{"usage":{},"is_error":false,"num_turns":0}'; exit 0
+        fi
+        /bin/sleep 5
+        """)
+        let (timeoutHelper, _) = try makeHelper("timeout")
+        let timeoutStore = makeStore("timeout", helper: timeoutHelper)
+        timeoutStore.signInCheckTimeout = 0.2
+        guard let timeoutProfile = timeoutStore.profiles.first(where: { $0.isDefault }) else {
+            throw Failure(message: "Default timeout profile missing")
+        }
+        let started = Date()
+        timeoutStore.refresh(force: true)
+        let timeoutFinished = await waitUntil(10) { !timeoutStore.isRefreshing && timeoutStore.statuses[timeoutProfile.id]?.busy == false }
+        try check(timeoutFinished && Date().timeIntervalSince(started) < 3
+            && timeoutStore.connectionState(timeoutProfile) == .needsApproval,
+                  "A hung auth status check times out as unknown and keeps needsApproval")
+        print("PASS: Claude sign-in recovery (live auth status, sign-in poll, Connect, unknown answers)")
     }
 }

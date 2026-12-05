@@ -266,7 +266,7 @@ public struct AntigravityUsageReader: Sendable {
         }
     }
 
-    private static func parse(_ data: Data, observedAt: Date, identity: String) throws -> AntigravityUsageSnapshot {
+    static func parse(_ data: Data, observedAt: Date, identity: String) throws -> AntigravityUsageSnapshot {
         guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AntigravityUsageError.invalidResponse
         }
@@ -280,17 +280,15 @@ public struct AntigravityUsageReader: Sendable {
                 guard let id = (entry["bucketId"] ?? entry["bucket_id"]) as? String else {
                     throw AntigravityUsageError.invalidResponse
                 }
-                let family: AntigravityQuotaFamily
-                let window: String
-                switch id {
-                case "gemini-5h": family = .gemini; window = "5h"
-                case "gemini-weekly": family = .gemini; window = "weekly"
-                case "3p-5h": family = .nonGemini; window = "5h"
-                case "3p-weekly": family = .nonGemini; window = "weekly"
-                default: continue
+                guard let classification = Self.classification(of: id) else {
+                    AntigravityBucketLog.unknown(id)
+                    continue
                 }
-                guard seen.insert(id).inserted,
-                      let fraction = (entry["remainingFraction"] ?? entry["remaining_fraction"]) as? NSNumber,
+                let family = classification.family
+                let window = classification.window
+                // A newer server may rename the id; each family/window is still read once.
+                guard seen.insert(family.rawValue + ":" + window).inserted else { continue }
+                guard let fraction = (entry["remainingFraction"] ?? entry["remaining_fraction"]) as? NSNumber,
                       CFGetTypeID(fraction) != CFBooleanGetTypeID(), fraction.doubleValue.isFinite,
                       (0...1).contains(fraction.doubleValue) else { throw AntigravityUsageError.invalidResponse }
                 // An unused (full) window carries no resetTime. Any other window must have one.
@@ -312,6 +310,24 @@ public struct AntigravityUsageReader: Sendable {
         return AntigravityUsageSnapshot(buckets: buckets, observedAt: observedAt, source: .quotaSummaryAPI,
             accountProvenance: "Google verified usage-helper bearer matches current Antigravity CLI subject and email",
             accountIdentity: identity, accountVerified: true)
+    }
+
+    /// Exact ids first; a newer server may report a suffixed Gemini id.
+    private static func classification(of id: String) -> (family: AntigravityQuotaFamily, window: String)? {
+        switch id {
+        case "gemini-5h": return (.gemini, "5h")
+        case "gemini-weekly": return (.gemini, "weekly")
+        case "3p-5h": return (.nonGemini, "5h")
+        case "3p-weekly": return (.nonGemini, "weekly")
+        default:
+            if id.range(of: #"^gemini[-_].*(5h)$"#, options: .regularExpression) != nil {
+                return (.gemini, "5h")
+            }
+            if id.range(of: #"^gemini[-_].*weekly$"#, options: .regularExpression) != nil {
+                return (.gemini, "weekly")
+            }
+            return nil
+        }
     }
 
     private static func parseDate(_ value: String) -> Date? {

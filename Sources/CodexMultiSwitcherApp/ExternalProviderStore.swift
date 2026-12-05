@@ -145,6 +145,9 @@ enum ProviderQuotaPresentation {
             if !snapshot.accountVerified { return "Account could not be verified; quota is unavailable." }
             if !snapshot.isCurrent() { return "Observation is out of date. Refresh to read current quota." }
             if provider == .antigravity && !snapshot.buckets.contains(where: { $0.group == .gemini }) {
+                if snapshot.ideServerAuthUnsupported == true {
+                    return "Antigravity's latest version no longer exposes Gemini quota to other apps. Showing Claude + GPT quota only."
+                }
                 return "Gemini quota is not reported by this source. Open Antigravity IDE to read both model groups. Other-model quota does not measure Gemini usage."
             }
             return snapshot.buckets.isEmpty ? "The service did not report quota windows." : ""

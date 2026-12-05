@@ -73,7 +73,10 @@ struct ClaudeProfilesTab: View {
             syncLabel()
         }
         .onChange(of: detailID) { _, _ in commitLabel(); syncLabel() }
-        .onDisappear { commitLabel() }
+        .onDisappear {
+            commitLabel()
+            store.cancelSignInPolling()
+        }
         .onChange(of: store.error) { _, error in
             if let error { toast.show(error, style: .error) }
         }
@@ -416,7 +419,7 @@ private struct ClaudeConnectionBanner: View {
         switch state {
         case .connected: return "Connected"
         case .checking: return "Checking Claude…"
-        case .needsSignIn: return "Sign in to this Claude account"
+        case .needsSignIn: return "Claude Code is signed out"
         case .needsApproval: return "One-time approval needed"
         case .problem: return "Usage could not be read"
         }
@@ -426,7 +429,7 @@ private struct ClaudeConnectionBanner: View {
         switch state {
         case .connected(let how): return how
         case .checking: return nil
-        case .needsSignIn: return "Opens Claude sign-in in Terminal. Usage starts updating automatically afterwards."
+        case .needsSignIn: return "Sign in once and usage resumes automatically."
         case .needsApproval: return "macOS needs your OK once so usage can update in the background. Choose Always Allow when it asks."
         case .problem(let message): return message
         }
