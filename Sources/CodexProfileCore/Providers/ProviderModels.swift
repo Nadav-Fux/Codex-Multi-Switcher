@@ -131,6 +131,9 @@ public struct ProviderUsageSnapshot: Codable, Equatable, Sendable {
     /// GLM's separate read-only monitor data has its own observation timestamp.
     public let glmMonitor: GLMMonitorUsageSnapshot?
     public let glmAccountBenefits: GLMAccountBenefitsSnapshot?
+    /// Antigravity only: the running IDE's local server no longer exposes a
+    /// connection token to other apps, so only the cloud fallback was read.
+    public let ideServerAuthUnsupported: Bool?
 
     public init(
         provider: ProviderID,
@@ -144,7 +147,8 @@ public struct ProviderUsageSnapshot: Codable, Equatable, Sendable {
         accountVerified: Bool = false,
         isStale: Bool = false,
         glmMonitor: GLMMonitorUsageSnapshot? = nil,
-        glmAccountBenefits: GLMAccountBenefitsSnapshot? = nil
+        glmAccountBenefits: GLMAccountBenefitsSnapshot? = nil,
+        ideServerAuthUnsupported: Bool? = nil
     ) {
         self.provider = provider
         self.account = account
@@ -158,6 +162,7 @@ public struct ProviderUsageSnapshot: Codable, Equatable, Sendable {
         self.isStale = isStale
         self.glmMonitor = glmMonitor
         self.glmAccountBenefits = glmAccountBenefits
+        self.ideServerAuthUnsupported = ideServerAuthUnsupported
     }
 
     /// Whether this observation is recent enough to present as current.

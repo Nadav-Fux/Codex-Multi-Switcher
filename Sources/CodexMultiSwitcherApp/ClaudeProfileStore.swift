@@ -18,6 +18,9 @@ final class ClaudeProfileStore: ObservableObject {
     /// Injected by the app so background refreshes honor provider visibility.
     /// Defaults to true so standalone tests keep their existing behavior.
     var isVisible: () -> Bool = { true }
+    /// Injected by the app so the post-sign-in poll stops when Settings closes.
+    /// Defaults to true so standalone tests keep their existing behavior.
+    var isSignInFlowVisible: () -> Bool = { true }
 
     private let registry: ClaudeProfileRegistry
     private let cli: ClaudeCLIService
@@ -33,6 +36,18 @@ final class ClaudeProfileStore: ObservableObject {
     private var pendingConnectID: String?
     private var pendingForcedRefresh = false
     private var lastCodeUsageRefresh: [String: Date] = [:]
+    /// A live `claude auth status` answer is throttled per profile. Its "signed out"
+    /// result survives refreshes until a live check proves the sign-in returned.
+    private var lastSignInCheck: [String: Date] = [:]
+    private var signedOutProfileIDs: Set<String> = []
+    private var signInPollTask: Task<Void, Never>?
+    private var signInPollProfileID: String?
+    /// Pacing for the live sign-in check and the post-sign-in poll. Tests shorten
+    /// these; production keeps the documented 60 s / 5 s / 5 min bounds.
+    var signInCheckInterval: TimeInterval = 60
+    var signInCheckTimeout: TimeInterval = 6
+    var signInPollInterval: TimeInterval = 5
+    var signInPollTimeout: TimeInterval = 300
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment,
          bridgeURL: URL? = Bundle.main.url(forResource: "ClaudeStatuslineBridge", withExtension: "py"),
@@ -89,6 +104,12 @@ final class ClaudeProfileStore: ObservableObject {
         // Ask Claude Code itself to refresh its usage cache (`claude -p /usage`, no model call) at
         // most every 4 minutes per profile, or 30 seconds apart when the user asked for it.
         let now = Date()
+        let signInCheckedRecently = Set(profiles.compactMap { profile -> String? in
+            guard let last = self.lastSignInCheck[profile.id],
+                  now.timeIntervalSince(last) < self.signInCheckInterval else { return nil }
+            return profile.id
+        })
+        let signInCheckTimeout = self.signInCheckTimeout
         let refreshExecutable = ClaudeCodeUsageRefresher.isEnabled ? cli.discoverExecutable() : nil
         var codeRefreshDue: Set<String> = []
         for profile in profiles {
@@ -102,7 +123,7 @@ final class ClaudeProfileStore: ObservableObject {
         let epoch = self.refreshEpoch
         self.refreshTask = Task { [weak self] in
             // Bound concurrent metadata and usage reads for large profile registries.
-            await withTaskGroup(of: (String, ClaudeProfileStatus, Date?).self) { group in
+            await withTaskGroup(of: (String, ClaudeProfileStatus, Date?, ClaudeSignInCheckResult?).self) { group in
                 var pending = profiles.makeIterator()
                 func enqueue(_ profile: ClaudeProfile) {
                     group.addTask {
@@ -173,13 +194,30 @@ final class ClaudeProfileStore: ObservableObject {
                                 status.error = error.localizedDescription
                             }
                         }
-                        return (profile.id, status, nextRefresh)
+                        // A missing credential is ambiguous: Claude may be signed out, or the
+                        // app may simply lack Keychain access. Ask the CLI at most every 60 s,
+                        // and only after this native read already failed.
+                        var signInCheck: ClaudeSignInCheckResult?
+                        if profile.isDefault, currentUsage.supports(profile),
+                           status.error == ClaudeCurrentUsageError.credentialUnavailable.localizedDescription,
+                           !signInCheckedRecently.contains(profile.id) {
+                            let live = cli.liveSignInStatus(profile: profile, timeout: signInCheckTimeout)
+                            signInCheck = live == true ? .signedIn : live == false ? .signedOut : .unknown
+                        }
+                        return (profile.id, status, nextRefresh, signInCheck)
                     }
                 }
                 for _ in 0..<3 { if let profile = pending.next() { enqueue(profile) } }
-                for await (id, var status, nextRefresh) in group {
+                for await (id, var status, nextRefresh, signInCheck) in group {
                     guard let self, self.refreshEpoch == epoch else { group.cancelAll(); return }
                     if let profile = self.profiles.first(where: { $0.id == id }) {
+                        if let signInCheck {
+                            self.applySignInCheck(signInCheck, id: id)
+                        } else if status.error != ClaudeCurrentUsageError.credentialUnavailable.localizedDescription {
+                            // A read that no longer reports a missing credential proves the
+                            // earlier "signed out" answer no longer applies.
+                            self.signedOutProfileIDs.remove(id)
+                        }
                         status.bridgeInstalled = self.installer.isInstalled(profile: profile)
                         self.statuses[id] = status
                         self.nextUsageRefresh[id] = nextRefresh
@@ -211,6 +249,7 @@ final class ClaudeProfileStore: ObservableObject {
         self.refreshEpoch += 1
         self.refreshTask?.cancel()
         self.refreshTask = nil
+        self.cancelSignInPolling()
         self.pendingForcedRefresh = false
         self.pendingConnectID = nil
         self.isRefreshing = false
@@ -225,7 +264,13 @@ final class ClaudeProfileStore: ObservableObject {
     func renameProfile(id: String, label: String) { self.mutate { try self.registry.rename(id: id, label: label) } }
     func removeProfile(id: String) { self.mutate { try self.registry.remove(id: id) } }
     func select(id: String) { self.mutate { try self.registry.select(id: id) } }
-    func signIn(id: String) { self.launch(id: id, login: true) }
+    func signIn(id: String) {
+        self.launch(id: id, login: true)
+        guard self.error == nil else { return }
+        // After a hand-off to Terminal the app watches the CLI's own sign-in state and
+        // finishes the Connect step itself; the macOS consent dialog stays the last click.
+        self.beginSignInPoll(id: id)
+    }
     func openSession(id: String) { self.launch(id: id, login: false) }
 
     func supportsNativeUsage(_ profile: ClaudeProfile) -> Bool { self.currentUsage.supports(profile) }
@@ -235,6 +280,7 @@ final class ClaudeProfileStore: ObservableObject {
     func connectionState(_ profile: ClaudeProfile) -> ClaudeConnectionState {
         let status = self.statuses[profile.id]
         if self.isAuthorizingCredential, self.currentUsage.supports(profile) { return .needsApproval }
+        if self.signedOutProfileIDs.contains(profile.id) { return .needsSignIn }
         if status?.auth?.loggedIn == false { return .needsSignIn }
         let blocked = [ClaudeCurrentUsageError.credentialInteractionRequired, .credentialUnavailable]
             .map(\.localizedDescription)
@@ -261,7 +307,7 @@ final class ClaudeProfileStore: ObservableObject {
 
     /// The click authorizes only an existing native Claude credential read.
     /// Run Security off the main actor so the macOS consent dialog stays usable.
-    func connectNativeAccount(id: String) {
+    func connectNativeAccount(id: String, afterSignIn: Bool = false) {
         guard !self.isAuthorizingCredential,
               let profile = self.profile(id), self.currentUsage.supports(profile) else { return }
         // A click during a background refresh used to be dropped silently. Run it right after.
@@ -276,7 +322,7 @@ final class ClaudeProfileStore: ObservableObject {
         self.error = nil
         self.isAuthorizingCredential = true
         self.statuses[id]?.busy = true
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp?.activate(ignoringOtherApps: true)
         let currentUsage = self.currentUsage
         Task { [weak self] in
             do {
@@ -284,7 +330,11 @@ final class ClaudeProfileStore: ObservableObject {
                     try currentUsage.authorizeNativeCredentialAccess(profile: profile)
                 }.value
                 guard let self else { return }
-                CoreLogger.info("Claude Connect succeeded", metadata: [:])
+                if afterSignIn {
+                    CoreLogger.info("Claude auto-connect after sign-in succeeded", metadata: [:])
+                } else {
+                    CoreLogger.info("Claude Connect succeeded", metadata: [:])
+                }
                 self.isAuthorizingCredential = false
                 self.statuses[id]?.busy = false
                 self.statuses[id]?.error = nil
@@ -299,12 +349,22 @@ final class ClaudeProfileStore: ObservableObject {
             } catch {
                 guard let self else { return }
                 let category = (error as? ClaudeCurrentUsageError).map { String(describing: $0) } ?? "other"
-                CoreLogger.warning("Claude Connect failed", metadata: ["category": category])
+                if afterSignIn {
+                    CoreLogger.warning("Claude auto-connect after sign-in failed", metadata: ["category": category])
+                } else {
+                    CoreLogger.warning("Claude Connect failed", metadata: ["category": category])
+                }
                 self.isAuthorizingCredential = false
                 self.statuses[id]?.busy = false
                 self.statuses[id]?.error = error.localizedDescription
                 self.error = error.localizedDescription
                 self.onChange?()
+                // A Connect that fails because no credential exists is the second
+                // place a signed-out Claude becomes visible.
+                if (error as? ClaudeCurrentUsageError) == .credentialUnavailable,
+                   let profile = self.profile(id), profile.isDefault {
+                    self.checkLiveSignInStatus(id: id, profile: profile)
+                }
                 if self.pendingForcedRefresh {
                     if self.isVisible() {
                         self.refresh(force: true)
@@ -318,6 +378,87 @@ final class ClaudeProfileStore: ObservableObject {
     }
 
     private static func recorderOptOutKey(_ id: String) -> String { "claudeBridgeOptOut.\(id)" }
+
+    /// Applies a live answer. A "signed out" result is kept until a later live check
+    /// proves otherwise, so an unrelated refresh cannot hide the Sign In action.
+    private func applySignInCheck(_ result: ClaudeSignInCheckResult, id: String) {
+        self.lastSignInCheck[id] = Date()
+        switch result {
+        case .signedOut:
+            self.signedOutProfileIDs.insert(id)
+            CoreLogger.info("Claude sign-in check", metadata: ["result": "signedOut"])
+        case .signedIn:
+            self.signedOutProfileIDs.remove(id)
+            CoreLogger.info("Claude sign-in check", metadata: ["result": "signedIn"])
+        case .unknown:
+            CoreLogger.info("Claude sign-in check", metadata: ["result": "unknown"])
+        }
+    }
+
+    /// Runs the same throttled live check from a Connect failure, off the main actor.
+    private func checkLiveSignInStatus(id: String, profile: ClaudeProfile) {
+        let now = Date()
+        if let last = self.lastSignInCheck[id], now.timeIntervalSince(last) < self.signInCheckInterval { return }
+        self.lastSignInCheck[id] = now
+        let cli = self.cli
+        let timeout = self.signInCheckTimeout
+        Task { [weak self] in
+            let check = Task.detached { cli.liveSignInStatus(profile: profile, timeout: timeout) }
+            let live = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            let result: ClaudeSignInCheckResult = live == true ? .signedIn : live == false ? .signedOut : .unknown
+            self.applySignInCheck(result, id: id)
+            if result == .signedOut, self.profiles.contains(where: { $0.id == id }) { self.onChange?() }
+        }
+    }
+
+    /// Watches `claude auth status` after the user hands off to Terminal, then
+    /// finishes the Connect step without another trip to Settings.
+    func beginSignInPoll(id: String) {
+        guard let profile = self.profile(id), profile.isDefault, self.currentUsage.supports(profile) else { return }
+        self.cancelSignInPolling()
+        self.signInPollProfileID = id
+        let interval = max(self.signInPollInterval, 0.05)
+        let timeout = self.signInCheckTimeout
+        let deadline = Date().addingTimeInterval(self.signInPollTimeout)
+        let cli = self.cli
+        self.signInPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                guard Date() < deadline, self.signInPollProfileID == id, self.isVisible(),
+                      self.isSignInFlowVisible(),
+                      self.profiles.contains(where: { $0.id == id }) else {
+                    self.finishSignInPoll(id: id)
+                    return
+                }
+                let check = Task.detached { cli.liveSignInStatus(profile: profile, timeout: timeout) }
+                let live = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+                guard !Task.isCancelled, self.signInPollProfileID == id else { return }
+                self.lastSignInCheck[id] = Date()
+                guard live == true else { continue }
+                self.finishSignInPoll(id: id)
+                self.signedOutProfileIDs.remove(id)
+                CoreLogger.info("Claude auto-connect after sign-in started", metadata: [:])
+                self.connectNativeAccount(id: id, afterSignIn: true)
+                return
+            }
+        }
+    }
+
+    /// Stops the post-sign-in poll when the provider is hidden, the flow's window
+    /// closes, or the profile changes.
+    func cancelSignInPolling() {
+        self.signInPollTask?.cancel()
+        self.signInPollTask = nil
+        self.signInPollProfileID = nil
+    }
+
+    private func finishSignInPoll(id: String) {
+        guard self.signInPollProfileID == id else { return }
+        self.signInPollTask = nil
+        self.signInPollProfileID = nil
+    }
 
     /// Separate accounts can only report usage through their statusline
     /// recorder, so install it once the account is signed in — unless the
@@ -443,6 +584,13 @@ enum ClaudeConnectionState: Equatable {
     case problem(String)
 
     var isHealthy: Bool { if case .connected = self { return true } else { return false } }
+}
+
+/// The only three answers a live `claude auth status` check may produce.
+private enum ClaudeSignInCheckResult {
+    case signedIn
+    case signedOut
+    case unknown
 }
 
 /// Reads the usage Claude Code itself caches in its config file (`cachedUsageUtilization`).

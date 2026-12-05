@@ -99,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         self.claudeStore = ClaudeProfileStore(environment: environment)
         self.claudeStore.isVisible = { ProviderVisibility.isVisible(.claude) }
+        self.claudeStore.isSignInFlowVisible = { SettingsWindow.isVisible }
         self.claudeStore.onChange = { [weak self] in
             self?.updateClaudeIcon()
             if self?.isMenuOpen == true { self?.rebuildMenu() }

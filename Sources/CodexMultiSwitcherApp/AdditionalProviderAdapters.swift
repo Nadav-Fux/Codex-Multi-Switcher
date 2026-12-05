@@ -7,7 +7,12 @@ struct AntigravityProviderAdapter: UsageProviderAdapter {
     private let reader = AntigravityUsageReader()
 
     func readUsageSnapshot() async -> ProviderUsageSnapshot {
-        if let native = try? await AntigravityIDEQuotaReader().read() { return native }
+        // Remember why the IDE reader was skipped: the current IDE keeps its
+        // connection token on stdin, so the cloud fallback cannot show Gemini.
+        var ideServerAuthUnsupported = false
+        do { return try await AntigravityIDEQuotaReader().read() }
+        catch AntigravityUsageError.ideServerAuthUnsupported { ideServerAuthUnsupported = true }
+        catch {}
         do {
             let usage = try await reader.read()
             let buckets = usage.buckets.map { bucket in
@@ -20,18 +25,21 @@ struct AntigravityProviderAdapter: UsageProviderAdapter {
                 account: ProviderAccount(displayName: "Current Antigravity CLI account"),
                 buckets: buckets, observedAt: usage.observedAt,
                 source: "Antigravity quota API · verified statusline helper account",
-                accountVerified: usage.accountVerified)
+                accountVerified: usage.accountVerified,
+                ideServerAuthUnsupported: ideServerAuthUnsupported)
         } catch {
             let state: ProviderSnapshotState
             switch error as? AntigravityUsageError {
             case .cliMissing: state = .unavailable
             case .unsupportedCLIVersion: state = .error(.unsupported)
+            case .ideServerAuthUnsupported: state = .error(.unsupported)
             case .invalidResponse: state = .error(.malformedResponse)
             case .noQuotaData: state = .unavailable
             case .timedOut: state = .error(.networkUnavailable)
             default: state = .error(.authenticationRequired)
             }
-            return ProviderUsageSnapshot(provider: providerID, source: "Antigravity quota API", state: state)
+            return ProviderUsageSnapshot(provider: providerID, source: "Antigravity quota API", state: state,
+                ideServerAuthUnsupported: ideServerAuthUnsupported)
         }
     }
 }

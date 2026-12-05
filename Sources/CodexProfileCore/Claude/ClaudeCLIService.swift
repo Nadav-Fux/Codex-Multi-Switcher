@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Reads account identity from Claude's local metadata. CLI execution is reserved for user-launched sessions.
@@ -52,6 +53,68 @@ public struct ClaudeCLIService: Sendable {
     /// Local metadata remembers an identity; it cannot attest that its credential is valid.
     public func authStatus(profile: ClaudeProfile, timeout: TimeInterval = 6) throws -> ClaudeAuthInfo {
         try self.identityMetadata(profile: profile)
+    }
+
+    /// Asks Claude Code itself whether it currently holds a sign-in. Local metadata
+    /// remembers an email after logout, so only this live check can say "signed out".
+    /// Only the JSON `loggedIn` boolean is read; the process output is never logged
+    /// or returned. Cancellation and timeout terminate the child like the other
+    /// bounded CLI helpers. Returns nil when the answer is unknown.
+    public func liveSignInStatus(profile: ClaudeProfile, timeout: TimeInterval = 6) -> Bool? {
+        guard !Task.isCancelled, let executable = self.discoverExecutable() else { return nil }
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("claude-auth-status-" + UUID().uuidString)
+        guard (try? fileManager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])) != nil else { return nil }
+        defer { try? fileManager.removeItem(at: directory) }
+        let output = directory.appendingPathComponent("status.json")
+        guard fileManager.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let handle = try? FileHandle(forWritingTo: output) else { return nil }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["auth", "status"]
+        process.currentDirectoryURL = directory
+        process.environment = self.sanitizedEnvironment(profile: profile)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = handle
+        process.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch {
+            try? handle.close()
+            return nil
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + max(timeout, 0.1)
+        while done.wait(timeout: .now() + 0.05) == .timedOut {
+            if Task.isCancelled {
+                Self.terminate(process, done: done)
+                try? handle.close()
+                return nil
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                Self.terminate(process, done: done)
+                try? handle.close()
+                return nil
+            }
+        }
+        try? handle.close()
+        // The JSON flag is authoritative even if the CLI chose a non-zero exit
+        // (some versions print the same document). Anything unparseable is unknown.
+        guard let data = try? Data(contentsOf: output), data.count <= 65_536,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = root["loggedIn"] as? NSNumber,
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
+    }
+
+    /// SIGTERM first keeps normal exits clean; the bounded SIGKILL fallback prevents
+    /// a cancelled or timed-out child from outliving the check that started it.
+    private static func terminate(_ process: Process, done: DispatchSemaphore, grace: TimeInterval = 2) {
+        process.terminate()
+        guard done.wait(timeout: .now() + grace) == .timedOut else { return }
+        kill(process.processIdentifier, SIGKILL)
+        _ = done.wait(timeout: .now() + 2)
     }
 
     public func identityMetadata(profile: ClaudeProfile, fileManager: FileManager = .default) throws -> ClaudeAuthInfo {
